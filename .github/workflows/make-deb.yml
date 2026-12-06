@@ -8,9 +8,9 @@ jobs:
     strategy:
       matrix:
         os:
-          - 'ubuntu-20.04'
+          - 'ubuntu-24.04'
     steps:
-      - uses: actions/checkout@v2
+      - uses: actions/checkout@v4
       - name: Install dependencies
         run: |
           # Install packages
@@ -21,7 +21,7 @@ jobs:
           dpkg-buildpackage -B
           mv ../*.deb ~
       - name: save
-        uses: actions/upload-artifact@v2
+        uses: actions/upload-artifact@v4
         if: github.ref == 'refs/heads/master'
         with:
           name: libvmi-deb
