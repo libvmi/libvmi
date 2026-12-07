@@ -4,7 +4,7 @@ on:
     branches: [ master ]
 jobs:
   scan-build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       CC: clang-15
       CXX: clang++-15
@@ -37,7 +37,7 @@ jobs:
               --enable-checker security.insecureAPI.strcpy
 
   cognitive-complexity:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       CC: clang-15
       CXX: clang++-15
