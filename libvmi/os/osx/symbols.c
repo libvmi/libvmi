@@ -37,7 +37,7 @@
 
 static bool in_segment(osx_segment_t *seg, const uint64_t file_address)
 {
-    return seg->fstart < file_address && file_address < seg->fend;
+    return seg->fstart <= file_address && file_address < seg->fend;
 }
 
 

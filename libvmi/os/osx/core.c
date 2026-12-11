@@ -32,10 +32,7 @@
 #include <string.h>
 
 
-static status_t init_kernel_load_address(vmi_instance_t vmi);
-
-static status_t init_kern_mmap(vmi_instance_t
-                               vmi);
+static status_t init_kernel(vmi_instance_t vmi);
 
 void osx_read_config_ghashtable_entries(char *key, gpointer value,
                                         vmi_instance_t vmi);
@@ -61,7 +58,7 @@ static status_t init_from_json_profile(vmi_instance_t vmi)
         CHECK_SUCCESS(json_profile_lookup(vmi, "pmap", "pm_cr3", &offsets->pgd));
     }
     if (!offsets->pm_ucr3) {
-        CHECK_SUCCESS(json_profile_lookup(vmi, "pmap", "pm_ucr3", &offsets->pgd));
+        CHECK_SUCCESS(json_profile_lookup(vmi, "pmap", "pm_ucr3", &offsets->pm_ucr3));
     }
     if (!offsets->pmap) {
         CHECK_SUCCESS(json_profile_lookup(vmi, "_vm_map", "pmap", &offsets->pmap));
@@ -83,6 +80,7 @@ status_t osx_init(vmi_instance_t vmi, GHashTable *config)
 
     status_t status = VMI_FAILURE;
     os_interface_t os_interface = NULL;
+    bool paused = false;
 
     CHECK((config != NULL));
 
@@ -101,13 +99,6 @@ status_t osx_init(vmi_instance_t vmi, GHashTable *config)
 
     CHECK_SUCCESS(init_from_json_profile(vmi));
 
-
-#if defined(I386) || defined(X86_64)
-    CHECK_SUCCESS(driver_get_vcpureg(vmi, &vmi->kpgd, CR3, 0));
-#endif
-
-    dbprint(VMI_DEBUG_MISC, "**set vmi->kpgd (0x%.16"PRIx64").\n", vmi->kpgd);
-
     os_interface = g_malloc(sizeof(struct os_interface));
     CHECK(os_interface);
 
@@ -124,14 +115,17 @@ status_t osx_init(vmi_instance_t vmi, GHashTable *config)
     vmi->os_interface = os_interface;
 
     CHECK_SUCCESS(vmi_pause_vm(vmi));
-    CHECK_SUCCESS(init_kernel_load_address(vmi));
-    CHECK_SUCCESS(init_kern_mmap(vmi));
+    paused = true;
+    CHECK_SUCCESS(init_kernel(vmi));
     CHECK_SUCCESS(osx_symbol_to_address(vmi, "allproc", NULL, &vmi->init_task));
 
     vmi_resume_vm(vmi);
     return VMI_SUCCESS;
 
 done:
+    if (paused) {
+        vmi_resume_vm(vmi);
+    }
     osx_teardown(vmi);
     return status;
 }
@@ -227,155 +221,259 @@ status_t osx_teardown(vmi_instance_t vmi)
 {
 
     osx_instance_t osx_instance = vmi->os_data;
-    osx_mapping_t k_mmap = osx_instance->k_mmap;
     if (osx_instance == NULL) {
         goto done;
     }
-    if (k_mmap.segments == NULL) {
-        goto done;
-    }
 
-    free(k_mmap.segments);
-    k_mmap.segments = NULL;
+    free(osx_instance->k_mmap.segments);
+    osx_instance->k_mmap.segments = NULL;
 
-    free(vmi->os_data);
+    g_free(vmi->os_data);
     vmi->os_data = NULL;
 done:
     return VMI_SUCCESS;
 }
 
 
-static status_t init_kernel_load_address(vmi_instance_t vmi)
+/*
+ * Reads the kernel image through physical memory. This does not depend on the CR3 a vCPU
+ * happens to hold: with a vCPU in userspace that is the task's user page table
+ * (pmap->pm_ucr3), which does not map the kernel.
+ */
+static status_t read_kernel_image(vmi_instance_t vmi, addr_t vaddr, size_t count, void *buf)
+{
+    return vmi_read_pa(vmi, XNU_ID_MAP_VTOP(vaddr), count, buf, NULL);
+}
+
+static status_t find_kernel_header(vmi_instance_t vmi, addr_t start, addr_t end, addr_t *load_address)
 {
     /*
      In order to find the real loading address of the kernel, we need to do the following:
        - Retrieve _mh_execute_header address from json profile - This is the unslide kernel address.
        - Iterate over the kernel address space and look for mach magic 0xfeedfacf.
        - The kernel is load with MH_PIE flag. so, when we have a match it is the slided load address.
-       - set kernel load address and calculate kernel slide.
+
+     The kernel collection that holds the kernel since macOS 11 starts with a Mach-O header
+     of its own, an MH_FILESET without MH_PIE, which this skips.
      */
-    osx_instance_t osx_instance = vmi->os_data;
-
     addr_t current;
-    addr_t kernel_text_start = osx_instance->_mh_execute_header;
-    addr_t kernel_text_end = kernel_text_start + (1024 * 1024 * 1024);
-    osx_mapping_t *k_mmap = &osx_instance->k_mmap;
     kernel_mach_header_t mh = {0};
-    status_t status = VMI_FAILURE;
 
-    for (current = kernel_text_start; current < kernel_text_end; current += PAGE_SIZE) {
+    for (current = start; current < end; current += PAGE_SIZE) {
         // https://github.com/apple-oss-distributions/xnu/blob/aca3beaa3dfbd42498b42c5e5ce20a938e6554e5/osfmk/i386/i386_vm_init.c#L299
-        vmi_read_va(vmi, current, 0, sizeof(kernel_mach_header_t), &mh, NULL);
-        if (mh.magic != MH_MAGIC_64) {
+        if (VMI_FAILURE == read_kernel_image(vmi, current, sizeof(kernel_mach_header_t), &mh)) {
+            continue;
+        }
+        if (mh.magic != MH_MAGIC_64 || mh.filetype != MH_EXECUTE) {
             continue;
         }
         if (!(mh.flags & MH_PIE)) {
             continue;
         }
-        k_mmap->load_address = current;
-        k_mmap->slide = current - kernel_text_start;
-
-        dbprint(VMI_DEBUG_OSX, "** Calculated Kernel load address 0x%"PRIx64" |  Kernel slide 0x%x\n",
-                k_mmap->load_address,
-                k_mmap->slide);
-        status = VMI_SUCCESS;
-        break;
+        *load_address = current;
+        return VMI_SUCCESS;
     }
-    return status;
-
+    return VMI_FAILURE;
 }
 
-static status_t init_kern_mmap(vmi_instance_t vmi)
+static status_t read_kernel_segments(vmi_instance_t vmi)
 {
     /*
-     This step is required inorder to correctly translate symbols to addresses.
-     In addition to kernel aslr it appears that segments relocation is done during loading.
+     Parses the load commands of the running kernel and records where each segment was loaded.
 
-     This function will parse the load commands and retrieve the memory map of the loaded segments with their corresponding file addresses.
-     E.g:
-     __DATA_CONST will be after __DATA on the file, however on memory will be relocate above __TEXT
-
-        Name                             File                                   Memory                    Size
-        __TEXT          [0xffffff8000200000-0xffffff8000c00000)	[0xffffff8014adc000-0xffffff80154dc000)	[0xa00000]
-        __DATA          [0xffffff8000c00000-0xffffff8000e90000)	[0xffffff8015890000-0xffffff8015b20000)	[0x290000]
-        __DATA_CONST    [0xffffff8000e90000-0xffffff8000f5b000)	[0xffffff8014a10000-0xffffff8014adb000)	[0xcb000]
-        __KLDDATA       [0xffffff8000f5b000-0xffffff8000f97000)	[0xffffff8015b20000-0xffffff8015b5c000)	[0x3c000]
-        __HIB           [0xffffff8000f97000-0xffffff8001036000)	[0xffffff8014900000-0xffffff801499f000)	[0x9f000]
-        __VECTORS       [0xffffff8001036000-0xffffff8001037000)	[0xffffff8015b5c000-0xffffff8015b5d000)	[0x1000]
-        __KLD           [0xffffff8001037000-0xffffff8001049000)	[0xffffff80154dc000-0xffffff80154ee000)	[0x12000]
-        __LASTDATA_CONS [0xffffff8001049000-0xffffff800104a000)	[0xffffff8014adb000-0xffffff8014adc000)	[0x1000]
-        __LAST          [0xffffff800104a000-0xffffff800104a000)	[0xffffff8015b5d000-0xffffff8015b5d000)	[0x0]
-        __PRELINK_TEXT  [0xffffff800104a000-0xffffff800104a000)	[0xffffff80154ee000-0xffffff80154ee000)	[0x0]
-        __PRELINK_INFO  [0xffffff800104a000-0xffffff80013b0000)	[0xffffff8019089000-0xffffff80193ef000)	[0x366000]
-        __LINKINFO      [0xffffff80013b0000-0xffffff80013f9000)	[0xffffff8017f9c000-0xffffff8017fe5000)	[0x49000]
-        __CTF           [0xffffff80013f9000-0xffffff80013f9000)	[0xffffff8014a10000-0xffffff8014a10000)	[0x0]
-        __LINKEDIT      [0xffffff80013f9000-0xffffff8001eab064)	[0xffffff801802c000-0xffffff8018ade064)	[0xab2064]
+     In addition to kernel aslr, segments are relocated individually when the kernel is
+     linked into the kernel collection, so each of them has a slide of its own. E.g.
+     __DATA_CONST follows __DATA in the kernel binary, but is loaded below __TEXT.
      */
     osx_instance_t osx_instance = vmi->os_data;
-    kernel_mach_header_t mh = {0};
-    status_t status = VMI_FAILURE;
-    kernel_segment_command_t sgp;
-    addr_t current, seg_fstart;
-    uint32_t j = 0;
-    osx_segment_t *k_seg;
-
     osx_mapping_t *k_mmap = &osx_instance->k_mmap;
-    CHECK_SUCCESS(vmi_read_va(vmi, k_mmap->load_address, 0, sizeof(kernel_mach_header_t), &mh, NULL));
+    kernel_mach_header_t mh = {0};
+    kernel_segment_command_t sgp;
+    load_command lc;
+    uint8_t *cmds = NULL;
+    uint32_t offset = 0;
+    osx_segment_t *k_seg;
+    status_t status = VMI_FAILURE;
 
-    current = k_mmap->load_address + sizeof(kernel_mach_header_t);
-    CHECK_SUCCESS(vmi_read_va(vmi, current, 0, sizeof(kernel_segment_command_t), &sgp, NULL));
-    /*
-    (lldb) p (kernel_segment_command_t *)(&_mh_execute_header+32)
-    (kernel_segment_command_t *) $15 = 0xffffff801e2dc100
-    (lldb) p $15->
-    Available completions:
-    $15->operator=(            -- inline segment_command_64 &operator=(const segment_command_64 &)
-    $15->~segment_command_64() -- inline ~segment_command_64()
-    $15->flags                 -- uint32_t
-    $15->nsects                -- uint32_t
-    $15->vmaddr                -- uint64_t
-    $15->vmsize                -- uint64_t
-    $15->cmdsize               -- uint32_t
-    $15->fileoff               -- uint64_t
-    $15->maxprot               -- vm_prot_t
-    $15->segname               -- char[16]
-    $15->filesize              -- uint64_t
-    $15->initprot              -- vm_prot_t
-    $15->cmd                   -- uint32_t
-    */
-    for (uint32_t i = 0; i < mh.ncmds; i++) {
-        if (sgp.cmd == LC_SEGMENT_KERNEL) {
-            k_mmap->count++;
-        }
-        current += sgp.cmdsize;
-        CHECK_SUCCESS(vmi_read_va(vmi, current, 0, sizeof(kernel_segment_command_t), &sgp, NULL));
-    }
-    k_mmap->segments = (osx_segment_t *) malloc(k_mmap->count * sizeof(osx_segment_t));
+    free(k_mmap->segments);
+    k_mmap->segments = NULL;
+    k_mmap->count = 0;
+
+    CHECK_SUCCESS(read_kernel_image(vmi, k_mmap->load_address, sizeof(kernel_mach_header_t), &mh));
+    CHECK((mh.ncmds != 0 && mh.sizeofcmds <= XNU_MAX_SIZEOFCMDS));
+    CHECK((mh.ncmds <= mh.sizeofcmds / sizeof(load_command)));
+
+    cmds = malloc(mh.sizeofcmds);
+    CHECK((cmds != NULL));
+    CHECK_SUCCESS(read_kernel_image(vmi, k_mmap->load_address + sizeof(kernel_mach_header_t), mh.sizeofcmds, cmds));
+
+    k_mmap->segments = (osx_segment_t *) calloc(mh.ncmds, sizeof(osx_segment_t));
     CHECK((k_mmap->segments != NULL));
 
-    seg_fstart = osx_instance->_mh_execute_header;
-
-    current = k_mmap->load_address + sizeof(kernel_mach_header_t);
-    CHECK_SUCCESS(vmi_read_va(vmi, current, 0, sizeof(kernel_segment_command_t), &sgp, NULL));
-    dbprint(VMI_DEBUG_OSX, "%5s %32s %40s %23s\n", "Name", "File", "Memory", "Size");
     for (uint32_t i = 0; i < mh.ncmds; i++) {
-        current += sgp.cmdsize;
-        if (sgp.cmd != LC_SEGMENT_KERNEL) {
-            continue;
+        CHECK((mh.sizeofcmds - offset >= sizeof(load_command)));
+        memcpy(&lc, cmds + offset, sizeof(load_command));
+        CHECK((lc.cmdsize >= sizeof(load_command) && lc.cmdsize <= mh.sizeofcmds - offset));
+
+        if (lc.cmd == LC_SEGMENT_KERNEL && lc.cmdsize >= sizeof(kernel_segment_command_t)) {
+            memcpy(&sgp, cmds + offset, sizeof(kernel_segment_command_t));
+            k_seg = &k_mmap->segments[k_mmap->count++];
+            k_seg->mstart = sgp.vmaddr;
+            k_seg->mend = sgp.vmaddr + sgp.vmsize;
+            k_seg->size = sgp.vmsize;
+            /* segname is not NUL terminated when it takes all 16 bytes (__LASTDATA_CONST) */
+            memcpy(k_seg->name, sgp.segname, sizeof(k_seg->name) - 1);
+            k_seg->name[sizeof(k_seg->name) - 1] = '\0';
+
+            /*
+             * A stale copy of the header describes segments loaded somewhere else.
+             * Several are usually left in memory, so this is not an error.
+             */
+            if (!strcmp(k_seg->name, "__TEXT") && k_seg->mstart != k_mmap->load_address) {
+                goto done;
+            }
         }
-        k_seg = &k_mmap->segments[j++];
-        k_seg->mstart = sgp.vmaddr;
-        k_seg->mend = sgp.vmaddr + sgp.vmsize;
-        k_seg->size = sgp.vmsize;
-        k_seg->fstart = seg_fstart;
-        k_seg->fend = k_seg->fstart + sgp.vmsize;
-        seg_fstart = k_seg->fend;
-        g_strlcpy(k_seg->name, sgp.segname, 16);
+        offset += lc.cmdsize;
+    }
+    CHECK((k_mmap->count != 0));
+
+    status = VMI_SUCCESS;
+done:
+    free(cmds);
+    return status;
+}
+
+static void layout_kernel_file_segments(vmi_instance_t vmi, addr_t text_alignment)
+{
+    /*
+     The profile holds the addresses of the kernel binary it was made from, and the load
+     commands in memory only hold where the segments were loaded. So this rebuilds the layout
+     of the binary: the linker places the segments one after the other from
+     _mh_execute_header in load command order, except for __HIB, which has a fixed address
+     below __TEXT, and for the segment that follows __TEXT, which starts on the boundary
+     of the 2MB pages __TEXT is linked with.
+
+     E.g. on macOS 26.6.2 (25G83):
+
+        Name                             File                                   Memory                    Size
+        __TEXT          [0xffffff8000200000-0xffffff8000bfc000)	[0xffffff80124e8000-0xffffff8012ee4000)	[0x9fc000]
+        __DATA          [0xffffff8000c00000-0xffffff8000eda000)	[0xffffff801334c000-0xffffff8013626000)	[0x2da000]
+        __DATA_CONST    [0xffffff8000eda000-0xffffff8000fb1000)	[0xffffff8012410000-0xffffff80124e7000)	[0xd7000]
+        __KLDDATA       [0xffffff8000fb1000-0xffffff8000ff1000)	[0xffffff8013626000-0xffffff8013666000)	[0x40000]
+        __HIB           [0xffffff8000100000-0xffffff80001b0000)	[0xffffff8012300000-0xffffff80123b0000)	[0xb0000]
+        __VECTORS       [0xffffff8000ff1000-0xffffff8000ff2000)	[0xffffff8013666000-0xffffff8013667000)	[0x1000]
+        __KLD           [0xffffff8000ff2000-0xffffff8001004000)	[0xffffff8012ee4000-0xffffff8012ef6000)	[0x12000]
+        __LASTDATA_CONS [0xffffff8001004000-0xffffff8001005000)	[0xffffff80124e7000-0xffffff80124e8000)	[0x1000]
+
+     The segments after these hold no symbols, and their sizes in memory are those of the
+     kernel collection rather than of the kernel binary.
+     */
+    osx_instance_t osx_instance = vmi->os_data;
+    osx_mapping_t *k_mmap = &osx_instance->k_mmap;
+    addr_t next = osx_instance->_mh_execute_header;
+    osx_segment_t *k_seg;
+
+    dbprint(VMI_DEBUG_OSX, "%5s %32s %40s %23s\n", "Name", "File", "Memory", "Size");
+    for (uint32_t i = 0; i < k_mmap->count; i++) {
+        k_seg = &k_mmap->segments[i];
+        if (!strcmp(k_seg->name, "__HIB")) {
+            k_seg->fstart = XNU_HIB_SECTION_BASE;
+        } else {
+            k_seg->fstart = next;
+            next += k_seg->size;
+            if (!strcmp(k_seg->name, "__TEXT")) {
+                next = (next + text_alignment - 1) & ~(text_alignment - 1);
+            }
+        }
+        k_seg->fend = k_seg->fstart + k_seg->size;
         dbprint(VMI_DEBUG_OSX, "%-15s [0x%2"PRIx64"-0x%2"PRIx64")\t[0x%2"PRIx64"-0x%2"PRIx64")\t[0x%lx]\n", k_seg->name,
                 k_seg->fstart, k_seg->fend, k_seg->mstart, k_seg->mend, k_seg->size);
-        CHECK_SUCCESS(vmi_read_va(vmi, current, 0, sizeof(kernel_segment_command_t), &sgp, NULL));
     }
+}
+
+static status_t init_kpgd(vmi_instance_t vmi)
+{
+    /*
+     IdlePML4 points to the kernel's PML4, through the identity mapping; it is what
+     kernel_pmap->pm_cr3 is set from. Taking the page table root from it rather than from
+     a vCPU's CR3 does not depend on what the vCPU was running.
+
+     IdlePML4 lives in __DATA, so this also checks that the segments were laid out
+     properly: a wrong layout gives a pointer that does not map the kernel where we found it.
+     */
+    osx_instance_t osx_instance = vmi->os_data;
+    osx_mapping_t *k_mmap = &osx_instance->k_mmap;
+    addr_t idle_pml4_address = 0;
+    addr_t idle_pml4 = 0;
+    addr_t paddr = 0;
+    status_t status = VMI_FAILURE;
+
+    CHECK_SUCCESS(osx_symbol_to_address(vmi, "IdlePML4", NULL, &idle_pml4_address));
+    CHECK_SUCCESS(read_kernel_image(vmi, idle_pml4_address, sizeof(idle_pml4), &idle_pml4));
+    CHECK(((idle_pml4 & ~0xFFFFFFFFULL) == XNU_VM_MIN_KERNEL_ADDRESS && (idle_pml4 & (PAGE_SIZE - 1)) == 0));
+    CHECK_SUCCESS(vmi_pagetable_lookup(vmi, XNU_ID_MAP_VTOP(idle_pml4), k_mmap->load_address, &paddr));
+    CHECK((paddr == XNU_ID_MAP_VTOP(k_mmap->load_address)));
+
+    vmi->kpgd = XNU_ID_MAP_VTOP(idle_pml4);
+    dbprint(VMI_DEBUG_MISC, "**set vmi->kpgd (0x%.16"PRIx64").\n", vmi->kpgd);
+
     status = VMI_SUCCESS;
 done:
     return status;
+}
+
+static status_t init_kernel_in_range(vmi_instance_t vmi, addr_t start, addr_t end)
+{
+    /*
+     Older kernels have a __TEXT that ends on a 2MB boundary anyway, so both alignments
+     give the same layout for them; trying the plain page size as well keeps a kernel
+     linked without 2MB pages working.
+     */
+    static const addr_t text_alignments[] = { XNU_TEXT_SEG_PAGE_SIZE, PAGE_SIZE };
+    osx_instance_t osx_instance = vmi->os_data;
+    osx_mapping_t *k_mmap = &osx_instance->k_mmap;
+
+    while (VMI_SUCCESS == find_kernel_header(vmi, start, end, &k_mmap->load_address)) {
+        k_mmap->slide = k_mmap->load_address - osx_instance->_mh_execute_header;
+        start = k_mmap->load_address + PAGE_SIZE;
+
+        if (VMI_FAILURE == read_kernel_segments(vmi)) {
+            continue;
+        }
+        for (size_t i = 0; i < sizeof(text_alignments) / sizeof(text_alignments[0]); i++) {
+            layout_kernel_file_segments(vmi, text_alignments[i]);
+            if (VMI_SUCCESS == init_kpgd(vmi)) {
+                dbprint(VMI_DEBUG_OSX, "** Calculated Kernel load address 0x%"PRIx64" |  Kernel slide 0x%x\n",
+                        k_mmap->load_address,
+                        k_mmap->slide);
+                return VMI_SUCCESS;
+            }
+        }
+    }
+    return VMI_FAILURE;
+}
+
+static status_t init_kernel(vmi_instance_t vmi)
+{
+    /*
+     The kernel slide is a multiple of 2MB, and what is loaded at _mh_execute_header plus the
+     slide starts with a Mach-O header: the kernel itself, or the kernel collection that holds
+     it a little further. So only look at these addresses first: reading every page of the
+     range maps up to 256K guest pages, which takes seconds.
+     */
+    osx_instance_t osx_instance = vmi->os_data;
+    addr_t start = osx_instance->_mh_execute_header;
+    addr_t end = start + XNU_MAX_KERNEL_SLIDE;
+    uint32_t magic = 0;
+
+    for (addr_t base = start; base < end; base += XNU_KERNEL_SLIDE_STEP) {
+        if (VMI_FAILURE == read_kernel_image(vmi, base, sizeof(magic), &magic) || magic != MH_MAGIC_64) {
+            continue;
+        }
+        if (VMI_SUCCESS == init_kernel_in_range(vmi, base, base + XNU_KERNEL_SEARCH_SIZE)) {
+            return VMI_SUCCESS;
+        }
+    }
+
+    return init_kernel_in_range(vmi, start, end);
 }
