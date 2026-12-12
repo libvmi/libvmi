@@ -1076,6 +1076,85 @@ init_core(vmi_instance_t vmi)
     return ret;
 }
 
+#ifdef ENABLE_JSON_PROFILES
+/* The fields of a VAD node that do not depend on the layout of the tree. */
+static status_t
+windows_init_vad_node(vmi_instance_t vmi, struct windows_vad_info *vad)
+{
+    json_object *json = vmi_get_kernel_json(vmi);
+    addr_t flags_offset = 0;
+    size_t start_bit = 0, end_bit = 0;
+
+    if (VMI_FAILURE == json_profile_lookup(vmi, "_MMVAD", "FirstPrototypePte", &vad->first_prototype_pte) ||
+            VMI_FAILURE == json_profile_lookup(vmi, "_MMVAD", "LastContiguousPte", &vad->last_contiguous_pte) ||
+            VMI_FAILURE == json_profile_lookup(vmi, "_MMVAD_SHORT", "StartingVpn", &vad->starting_vpn) ||
+            VMI_FAILURE == json_profile_lookup(vmi, "_MMVAD_SHORT", "EndingVpn", &vad->ending_vpn) ||
+            VMI_FAILURE == json_profile_lookup(vmi, "_MMVAD_SHORT", "u", &vad->flags) ||
+            VMI_FAILURE == vmi_get_bitfield_offset_and_size_from_json(vmi, json, "_MMVAD_FLAGS", "PrivateMemory", &flags_offset, &start_bit, &end_bit))
+        return VMI_FAILURE;
+
+    vad->flags += flags_offset;
+    vad->flags_private_memory_mask = VMI_BIT_MASK(start_bit, end_bit - 1);
+
+    return VMI_SUCCESS;
+}
+
+/* Windows 10+: _EPROCESS.VadRoot is an _RTL_AVL_TREE, the VPNs are 32-bit with their high bits in separate fields. */
+static status_t
+windows_init_vad_tree_win10(vmi_instance_t vmi, struct windows_vad_info *vad)
+{
+    if (VMI_FAILURE == json_profile_lookup(vmi, "_RTL_BALANCED_NODE", "Left", &vad->left) ||
+            VMI_FAILURE == json_profile_lookup(vmi, "_RTL_BALANCED_NODE", "Right", &vad->right))
+        return VMI_FAILURE;
+
+    vad->vpn_size = sizeof(uint32_t);
+
+    if (VMI_FAILURE == json_profile_lookup(vmi, "_MMVAD_SHORT", "StartingVpnHigh", &vad->starting_vpn_high) ||
+            VMI_FAILURE == json_profile_lookup(vmi, "_MMVAD_SHORT", "EndingVpnHigh", &vad->ending_vpn_high)) {
+        vad->starting_vpn_high = 0;
+        vad->ending_vpn_high = 0;
+    }
+
+    return VMI_SUCCESS;
+}
+
+/* Windows 7: _EPROCESS.VadRoot is an _MM_AVL_TABLE, its root node is part of _EPROCESS and the tree hangs off it. */
+static status_t
+windows_init_vad_tree_win7(vmi_instance_t vmi, struct windows_vad_info *vad)
+{
+    if (VMI_FAILURE == json_profile_lookup(vmi, "_MMVAD_SHORT", "LeftChild", &vad->left) ||
+            VMI_FAILURE == json_profile_lookup(vmi, "_MMVAD_SHORT", "RightChild", &vad->right))
+        return VMI_FAILURE;
+
+    vad->root_is_node = true;
+    vad->vpn_size = sizeof(uint64_t);
+
+    return VMI_SUCCESS;
+}
+
+/* Where the tree starts in the process and how a node links to its children. */
+static status_t
+windows_init_vad_tree(vmi_instance_t vmi, struct windows_vad_info *vad)
+{
+    addr_t root = 0;
+
+    if (VMI_FAILURE == json_profile_lookup(vmi, "_EPROCESS", "VadRoot", &vad->eprocess_vadroot))
+        return VMI_FAILURE;
+
+    if (VMI_SUCCESS == json_profile_lookup(vmi, "_RTL_AVL_TREE", "Root", &root)) {
+        vad->eprocess_vadroot += root;
+        return windows_init_vad_tree_win10(vmi, vad);
+    }
+
+    if (VMI_SUCCESS == json_profile_lookup(vmi, "_MM_AVL_TABLE", "BalancedRoot", &root)) {
+        vad->eprocess_vadroot += root;
+        return windows_init_vad_tree_win7(vmi, vad);
+    }
+
+    return VMI_FAILURE;
+}
+#endif
+
 /* Offsets needed to find the prototype PTE of a page whose PTE says "see the VAD".
  * Known layouts: Windows 7 (_MM_AVL_TABLE) and Windows 10+ (_RTL_AVL_TREE), 64-bit. */
 static void
@@ -1084,49 +1163,11 @@ windows_init_vad(vmi_instance_t vmi)
 #ifdef ENABLE_JSON_PROFILES
     windows_instance_t windows = vmi->os_data;
     struct windows_vad_info *vad = &windows->vad_info;
-    json_object *json = vmi_get_kernel_json(vmi);
-    addr_t flags_offset = 0, root = 0;
-    size_t start_bit = 0, end_bit = 0;
 
     if (VMI_PM_IA32E != vmi->page_mode)
         return;
 
-    if (VMI_FAILURE == json_profile_lookup(vmi, "_EPROCESS", "VadRoot", &vad->eprocess_vadroot) ||
-            VMI_FAILURE == json_profile_lookup(vmi, "_MMVAD", "FirstPrototypePte", &vad->first_prototype_pte) ||
-            VMI_FAILURE == json_profile_lookup(vmi, "_MMVAD", "LastContiguousPte", &vad->last_contiguous_pte) ||
-            VMI_FAILURE == json_profile_lookup(vmi, "_MMVAD_SHORT", "StartingVpn", &vad->starting_vpn) ||
-            VMI_FAILURE == json_profile_lookup(vmi, "_MMVAD_SHORT", "EndingVpn", &vad->ending_vpn) ||
-            VMI_FAILURE == json_profile_lookup(vmi, "_MMVAD_SHORT", "u", &vad->flags) ||
-            VMI_FAILURE == vmi_get_bitfield_offset_and_size_from_json(vmi, json, "_MMVAD_FLAGS", "PrivateMemory", &flags_offset, &start_bit, &end_bit))
-        return;
-
-    vad->flags += flags_offset;
-    vad->flags_private_memory_mask = VMI_BIT_MASK(start_bit, end_bit - 1);
-
-    if (VMI_SUCCESS == json_profile_lookup(vmi, "_RTL_AVL_TREE", "Root", &root)) {
-        /* Windows 10+: the VPNs are 32-bit, with their high bits in separate fields */
-        if (VMI_FAILURE == json_profile_lookup(vmi, "_RTL_BALANCED_NODE", "Left", &vad->left) ||
-                VMI_FAILURE == json_profile_lookup(vmi, "_RTL_BALANCED_NODE", "Right", &vad->right))
-            return;
-
-        vad->eprocess_vadroot += root;
-        vad->vpn_size = sizeof(uint32_t);
-
-        if (VMI_FAILURE == json_profile_lookup(vmi, "_MMVAD_SHORT", "StartingVpnHigh", &vad->starting_vpn_high) ||
-                VMI_FAILURE == json_profile_lookup(vmi, "_MMVAD_SHORT", "EndingVpnHigh", &vad->ending_vpn_high)) {
-            vad->starting_vpn_high = 0;
-            vad->ending_vpn_high = 0;
-        }
-    } else if (VMI_SUCCESS == json_profile_lookup(vmi, "_MM_AVL_TABLE", "BalancedRoot", &root)) {
-        /* Windows 7: the root node is part of _EPROCESS, the tree hangs off it */
-        if (VMI_FAILURE == json_profile_lookup(vmi, "_MMVAD_SHORT", "LeftChild", &vad->left) ||
-                VMI_FAILURE == json_profile_lookup(vmi, "_MMVAD_SHORT", "RightChild", &vad->right))
-            return;
-
-        vad->eprocess_vadroot += root;
-        vad->root_is_node = true;
-        vad->vpn_size = sizeof(uint64_t);
-    } else
+    if (VMI_FAILURE == windows_init_vad_node(vmi, vad) || VMI_FAILURE == windows_init_vad_tree(vmi, vad))
         return;
 
     vad->supported = true;

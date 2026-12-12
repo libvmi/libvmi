@@ -189,6 +189,111 @@ error_exit:
 
 #define WINDOWS_VAD_MAX_DEPTH 64
 
+/* Reads the first and the last page of the range a VAD node covers. */
+static status_t
+windows_vad_node_range(
+    vmi_instance_t vmi,
+    const struct windows_vad_info *vad,
+    addr_t node,
+    uint64_t *start,
+    uint64_t *end)
+{
+    uint8_t high = 0;
+
+    *start = 0;
+    *end = 0;
+
+    if (VMI_FAILURE == vmi_read_va(vmi, node + vad->starting_vpn, 0, vad->vpn_size, start, NULL) ||
+            VMI_FAILURE == vmi_read_va(vmi, node + vad->ending_vpn, 0, vad->vpn_size, end, NULL))
+        return VMI_FAILURE;
+
+    if (!vad->starting_vpn_high)
+        return VMI_SUCCESS;
+
+    if (VMI_FAILURE == vmi_read_8_va(vmi, node + vad->starting_vpn_high, 0, &high))
+        return VMI_FAILURE;
+    *start |= (uint64_t)high << 32;
+
+    if (VMI_FAILURE == vmi_read_8_va(vmi, node + vad->ending_vpn_high, 0, &high))
+        return VMI_FAILURE;
+    *end |= (uint64_t)high << 32;
+
+    return VMI_SUCCESS;
+}
+
+/* Finds the VAD node of a process that covers a page, and the first page of that node's range. */
+static status_t
+windows_vad_find_node(
+    vmi_instance_t vmi,
+    const struct windows_vad_info *vad,
+    addr_t eprocess,
+    addr_t vpn,
+    addr_t *vad_node,
+    uint64_t *vad_start)
+{
+    addr_t root = eprocess + vad->eprocess_vadroot;
+    addr_t node = 0;
+    int depth = 0;
+
+    /* A root node embedded in the process covers nothing: the tree is its right child. */
+    if (VMI_FAILURE == vmi_read_addr_va(vmi, vad->root_is_node ? root + vad->right : root, 0, &node))
+        return VMI_FAILURE;
+
+    while (node && depth++ < WINDOWS_VAD_MAX_DEPTH) {
+        uint64_t start, end;
+        addr_t next_offset;
+
+        if (VMI_FAILURE == windows_vad_node_range(vmi, vad, node, &start, &end))
+            return VMI_FAILURE;
+
+        if (vpn < start)
+            next_offset = vad->left;
+        else if (vpn > end)
+            next_offset = vad->right;
+        else {
+            *vad_node = node;
+            *vad_start = start;
+            return VMI_SUCCESS;
+        }
+
+        if (VMI_FAILURE == vmi_read_addr_va(vmi, node + next_offset, 0, &node))
+            return VMI_FAILURE;
+    }
+
+    return VMI_FAILURE;
+}
+
+/* Gives the address of the prototype PTE of the page_index-th page of the range of a VAD node. */
+static status_t
+windows_vad_node_prototype_pte(
+    vmi_instance_t vmi,
+    const struct windows_vad_info *vad,
+    addr_t node,
+    uint64_t page_index,
+    addr_t *vaddr_proto)
+{
+    uint64_t flags = 0;
+    addr_t first = 0, last = 0;
+
+    /* A private region has a short VAD, without prototype PTEs. */
+    if (VMI_FAILURE == vmi_read_64_va(vmi, node + vad->flags, 0, &flags) ||
+            (flags & vad->flags_private_memory_mask))
+        return VMI_FAILURE;
+
+    if (VMI_FAILURE == vmi_read_addr_va(vmi, node + vad->first_prototype_pte, 0, &first) ||
+            VMI_FAILURE == vmi_read_addr_va(vmi, node + vad->last_contiguous_pte, 0, &last))
+        return VMI_FAILURE;
+
+    first += page_index * sizeof(uint64_t);
+
+    /* must be an entry of an array of PTEs in kernel memory */
+    if (!VMI_GET_BIT(first, 47) || (first & 7) || first > last)
+        return VMI_FAILURE;
+
+    *vaddr_proto = first;
+    return VMI_SUCCESS;
+}
+
 /*
  * Finds the address of the prototype PTE of a page of a mapped view from the VAD that covers it,
  * for a PTE that holds no pointer of its own ("prototype from VAD").
@@ -204,7 +309,7 @@ windows_vad_prototype_pte(
     status_t ret = VMI_FAILURE;
     addr_t eprocess, node = 0;
     addr_t vpn = info->vaddr >> 12;
-    int depth = 0;
+    uint64_t start = 0;
 
     /* Only user addresses have VADs. The reads below are of kernel memory. */
     if (!vad->supported || vad->in_lookup || VMI_GET_BIT(info->vaddr, 47))
@@ -214,71 +319,9 @@ windows_vad_prototype_pte(
 
     /* returns the address of the process list entry of the process */
     eprocess = windows_find_eprocess_list_pgd(vmi, info->pt);
-    if (!eprocess)
-        goto done;
-    eprocess -= windows->tasks_offset;
+    if (eprocess && VMI_SUCCESS == windows_vad_find_node(vmi, vad, eprocess - windows->tasks_offset, vpn, &node, &start))
+        ret = windows_vad_node_prototype_pte(vmi, vad, node, vpn - start, vaddr_proto);
 
-    if (vad->root_is_node)
-        node = eprocess + vad->eprocess_vadroot;
-    else if (VMI_FAILURE == vmi_read_addr_va(vmi, eprocess + vad->eprocess_vadroot, 0, &node))
-        goto done;
-
-    while (node && depth++ < WINDOWS_VAD_MAX_DEPTH) {
-        uint64_t start = 0, end = 0, flags = 0;
-        addr_t first = 0, last = 0;
-        addr_t next_offset;
-
-        if (vad->root_is_node && node == eprocess + vad->eprocess_vadroot) {
-            /* the embedded root covers nothing, the tree is its right child */
-            next_offset = vad->right;
-        } else {
-            uint8_t high = 0;
-
-            if (VMI_FAILURE == vmi_read_va(vmi, node + vad->starting_vpn, 0, vad->vpn_size, &start, NULL) ||
-                    VMI_FAILURE == vmi_read_va(vmi, node + vad->ending_vpn, 0, vad->vpn_size, &end, NULL))
-                goto done;
-
-            if (vad->starting_vpn_high) {
-                if (VMI_FAILURE == vmi_read_8_va(vmi, node + vad->starting_vpn_high, 0, &high))
-                    goto done;
-                start |= (uint64_t)high << 32;
-
-                if (VMI_FAILURE == vmi_read_8_va(vmi, node + vad->ending_vpn_high, 0, &high))
-                    goto done;
-                end |= (uint64_t)high << 32;
-            }
-
-            if (vpn < start)
-                next_offset = vad->left;
-            else if (vpn > end)
-                next_offset = vad->right;
-            else {
-                /* A private region has a short VAD, without prototype PTEs. */
-                if (VMI_FAILURE == vmi_read_64_va(vmi, node + vad->flags, 0, &flags) ||
-                        (flags & vad->flags_private_memory_mask))
-                    goto done;
-
-                if (VMI_FAILURE == vmi_read_addr_va(vmi, node + vad->first_prototype_pte, 0, &first) ||
-                        VMI_FAILURE == vmi_read_addr_va(vmi, node + vad->last_contiguous_pte, 0, &last))
-                    goto done;
-
-                first += (vpn - start) * sizeof(uint64_t);
-
-                /* must be an entry of an array of PTEs in kernel memory */
-                if (!VMI_GET_BIT(first, 47) || (first & 7) || first > last)
-                    goto done;
-
-                *vaddr_proto = first;
-                ret = VMI_SUCCESS;
-                goto done;
-            }
-        }
-
-        if (VMI_FAILURE == vmi_read_addr_va(vmi, node + next_offset, 0, &node))
-            goto done;
-    }
-
-done:
     vad->in_lookup = false;
     return ret;
 }
