@@ -260,7 +260,11 @@ status_t windows_pte_to_paddr(
 
         page_info_t p_info = {0};
 
-        if (VMI_FAILURE == vmi->arch_interface.lookup[info->pm](vmi, info->npt, info->npm, info->pt, vaddr_proto, &p_info)) {
+        /* Prototype PTEs live in paged pool. The caller's page table may be the user-mode one of a
+         * process under KVA shadowing, which has no kernel mappings: use the kernel's. */
+        addr_t pt_proto = vmi->kpgd ? vmi->kpgd : info->pt;
+
+        if (VMI_FAILURE == vmi->arch_interface.lookup[info->pm](vmi, info->npt, info->npm, pt_proto, vaddr_proto, &p_info)) {
             dbprint(VMI_DEBUG_PTERESOLVE, "--PTEResolve: failed to translate Prototype PTE pointer, vaddr_proto = 0x%.16"PRIx64"\n", vaddr_proto);
             return VMI_FAILURE;
         }
