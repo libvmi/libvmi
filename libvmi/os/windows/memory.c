@@ -187,6 +187,102 @@ error_exit:
     return ret;
 }
 
+#define WINDOWS_VAD_MAX_DEPTH 64
+
+/*
+ * Finds the address of the prototype PTE of a page of a mapped view from the VAD that covers it,
+ * for a PTE that holds no pointer of its own ("prototype from VAD").
+ */
+static status_t
+windows_vad_prototype_pte(
+    vmi_instance_t vmi,
+    const page_info_t *info,
+    addr_t *vaddr_proto)
+{
+    windows_instance_t windows = vmi->os_data;
+    struct windows_vad_info *vad = &windows->vad_info;
+    status_t ret = VMI_FAILURE;
+    addr_t eprocess, node = 0;
+    addr_t vpn = info->vaddr >> 12;
+    int depth = 0;
+
+    /* Only user addresses have VADs. The reads below are of kernel memory. */
+    if (!vad->supported || vad->in_lookup || VMI_GET_BIT(info->vaddr, 47))
+        return VMI_FAILURE;
+
+    vad->in_lookup = true;
+
+    /* returns the address of the process list entry of the process */
+    eprocess = windows_find_eprocess_list_pgd(vmi, info->pt);
+    if (!eprocess)
+        goto done;
+    eprocess -= windows->tasks_offset;
+
+    if (vad->root_is_node)
+        node = eprocess + vad->eprocess_vadroot;
+    else if (VMI_FAILURE == vmi_read_addr_va(vmi, eprocess + vad->eprocess_vadroot, 0, &node))
+        goto done;
+
+    while (node && depth++ < WINDOWS_VAD_MAX_DEPTH) {
+        uint64_t start = 0, end = 0, flags = 0;
+        addr_t first = 0, last = 0;
+        addr_t next_offset;
+
+        if (vad->root_is_node && node == eprocess + vad->eprocess_vadroot) {
+            /* the embedded root covers nothing, the tree is its right child */
+            next_offset = vad->right;
+        } else {
+            uint8_t high = 0;
+
+            if (VMI_FAILURE == vmi_read_va(vmi, node + vad->starting_vpn, 0, vad->vpn_size, &start, NULL) ||
+                    VMI_FAILURE == vmi_read_va(vmi, node + vad->ending_vpn, 0, vad->vpn_size, &end, NULL))
+                goto done;
+
+            if (vad->starting_vpn_high) {
+                if (VMI_FAILURE == vmi_read_8_va(vmi, node + vad->starting_vpn_high, 0, &high))
+                    goto done;
+                start |= (uint64_t)high << 32;
+
+                if (VMI_FAILURE == vmi_read_8_va(vmi, node + vad->ending_vpn_high, 0, &high))
+                    goto done;
+                end |= (uint64_t)high << 32;
+            }
+
+            if (vpn < start)
+                next_offset = vad->left;
+            else if (vpn > end)
+                next_offset = vad->right;
+            else {
+                /* A private region has a short VAD, without prototype PTEs. */
+                if (VMI_FAILURE == vmi_read_64_va(vmi, node + vad->flags, 0, &flags) ||
+                        (flags & vad->flags_private_memory_mask))
+                    goto done;
+
+                if (VMI_FAILURE == vmi_read_addr_va(vmi, node + vad->first_prototype_pte, 0, &first) ||
+                        VMI_FAILURE == vmi_read_addr_va(vmi, node + vad->last_contiguous_pte, 0, &last))
+                    goto done;
+
+                first += (vpn - start) * sizeof(uint64_t);
+
+                /* must be an entry of an array of PTEs in kernel memory */
+                if (!VMI_GET_BIT(first, 47) || (first & 7) || first > last)
+                    goto done;
+
+                *vaddr_proto = first;
+                ret = VMI_SUCCESS;
+                goto done;
+            }
+        }
+
+        if (VMI_FAILURE == vmi_read_addr_va(vmi, node + next_offset, 0, &node))
+            goto done;
+    }
+
+done:
+    vad->in_lookup = false;
+    return ret;
+}
+
 /*
  * Resolves a PTE that points to a prototype PTE: translates the pointer, reads the prototype PTE
  * and decodes that in the PTE's place.
@@ -203,16 +299,15 @@ windows_prototype_pte_to_paddr(
 
     if (vaddr_proto == windows->pte_info.proto_vad_pte) {
         dbprint(VMI_DEBUG_PTERESOLVE, "--PTEResolve: Prototype PTE (VAD), vaddr_proto = 0x%.16"PRIx64"\n", vaddr_proto);
-        // TODO: implement VAD PTE resolving
-        return VMI_FAILURE;
-    }
-
-    dbprint(VMI_DEBUG_PTERESOLVE, "--PTEResolve: Prototype PTE vaddr = 0x%.16"PRIx64"\n", vaddr_proto);
-
-    if (windows->pte_info.swizzle_mask && !(pte_value & windows->pte_info.swizzle_mask)) {
+        /* The PTE holds no pointer: the prototype PTE is the one the VAD gives for this page. */
+        if (VMI_FAILURE == windows_vad_prototype_pte(vmi, info, &vaddr_proto))
+            return VMI_FAILURE;
+    } else if (windows->pte_info.swizzle_mask && !(pte_value & windows->pte_info.swizzle_mask)) {
         vaddr_proto &= windows->pte_info.proto_invalid_mask;
         dbprint(VMI_DEBUG_PTERESOLVE, "--PTEResolve: Prototype PTE vaddr (unswizzled) = 0x%.16"PRIx64"\n", vaddr_proto);
     }
+
+    dbprint(VMI_DEBUG_PTERESOLVE, "--PTEResolve: Prototype PTE vaddr = 0x%.16"PRIx64"\n", vaddr_proto);
 
     page_info_t p_info = {0};
 

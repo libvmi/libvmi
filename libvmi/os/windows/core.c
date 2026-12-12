@@ -1076,6 +1076,64 @@ init_core(vmi_instance_t vmi)
     return ret;
 }
 
+/* Offsets needed to find the prototype PTE of a page whose PTE says "see the VAD".
+ * Known layouts: Windows 7 (_MM_AVL_TABLE) and Windows 10+ (_RTL_AVL_TREE), 64-bit. */
+static void
+windows_init_vad(vmi_instance_t vmi)
+{
+#ifdef ENABLE_JSON_PROFILES
+    windows_instance_t windows = vmi->os_data;
+    struct windows_vad_info *vad = &windows->vad_info;
+    json_object *json = vmi_get_kernel_json(vmi);
+    addr_t flags_offset = 0, root = 0;
+    size_t start_bit = 0, end_bit = 0;
+
+    if (VMI_PM_IA32E != vmi->page_mode)
+        return;
+
+    if (VMI_FAILURE == json_profile_lookup(vmi, "_EPROCESS", "VadRoot", &vad->eprocess_vadroot) ||
+            VMI_FAILURE == json_profile_lookup(vmi, "_MMVAD", "FirstPrototypePte", &vad->first_prototype_pte) ||
+            VMI_FAILURE == json_profile_lookup(vmi, "_MMVAD", "LastContiguousPte", &vad->last_contiguous_pte) ||
+            VMI_FAILURE == json_profile_lookup(vmi, "_MMVAD_SHORT", "StartingVpn", &vad->starting_vpn) ||
+            VMI_FAILURE == json_profile_lookup(vmi, "_MMVAD_SHORT", "EndingVpn", &vad->ending_vpn) ||
+            VMI_FAILURE == json_profile_lookup(vmi, "_MMVAD_SHORT", "u", &vad->flags) ||
+            VMI_FAILURE == vmi_get_bitfield_offset_and_size_from_json(vmi, json, "_MMVAD_FLAGS", "PrivateMemory", &flags_offset, &start_bit, &end_bit))
+        return;
+
+    vad->flags += flags_offset;
+    vad->flags_private_memory_mask = VMI_BIT_MASK(start_bit, end_bit - 1);
+
+    if (VMI_SUCCESS == json_profile_lookup(vmi, "_RTL_AVL_TREE", "Root", &root)) {
+        /* Windows 10+: the VPNs are 32-bit, with their high bits in separate fields */
+        if (VMI_FAILURE == json_profile_lookup(vmi, "_RTL_BALANCED_NODE", "Left", &vad->left) ||
+                VMI_FAILURE == json_profile_lookup(vmi, "_RTL_BALANCED_NODE", "Right", &vad->right))
+            return;
+
+        vad->eprocess_vadroot += root;
+        vad->vpn_size = sizeof(uint32_t);
+
+        if (VMI_FAILURE == json_profile_lookup(vmi, "_MMVAD_SHORT", "StartingVpnHigh", &vad->starting_vpn_high) ||
+                VMI_FAILURE == json_profile_lookup(vmi, "_MMVAD_SHORT", "EndingVpnHigh", &vad->ending_vpn_high)) {
+            vad->starting_vpn_high = 0;
+            vad->ending_vpn_high = 0;
+        }
+    } else if (VMI_SUCCESS == json_profile_lookup(vmi, "_MM_AVL_TABLE", "BalancedRoot", &root)) {
+        /* Windows 7: the root node is part of _EPROCESS, the tree hangs off it */
+        if (VMI_FAILURE == json_profile_lookup(vmi, "_MMVAD_SHORT", "LeftChild", &vad->left) ||
+                VMI_FAILURE == json_profile_lookup(vmi, "_MMVAD_SHORT", "RightChild", &vad->right))
+            return;
+
+        vad->eprocess_vadroot += root;
+        vad->root_is_node = true;
+        vad->vpn_size = sizeof(uint64_t);
+    } else
+        return;
+
+    vad->supported = true;
+    dbprint(VMI_DEBUG_PTERESOLVE, "--PTEResolve: VAD offsets found, prototype PTEs given by the VAD can be resolved\n");
+#endif
+}
+
 static status_t
 windows_init_pte(vmi_instance_t vmi)
 {
@@ -1326,8 +1384,10 @@ windows_init(vmi_instance_t vmi, GHashTable *config)
         }
     }
 
-    if (VMI_SUCCESS == windows_init_pte(vmi))
+    if (VMI_SUCCESS == windows_init_pte(vmi)) {
         vmi->os_interface->os_pte_to_paddr = windows_pte_to_paddr;
+        windows_init_vad(vmi);
+    }
 
     if (VMI_SUCCESS == real_kpgd_found) {
         status = VMI_SUCCESS;
