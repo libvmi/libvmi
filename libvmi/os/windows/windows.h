@@ -83,6 +83,8 @@ struct windows_instance {
     uint16_t minor; /**< Windows minor number */
 
     struct windows_pte_info pte_info; /**< some PTE offsets and bitwise masks */
+
+    addr_t user_pdbase_offset; /**< _KPROCESS.UserDirectoryTableBase (KVA shadowing), 0 if not known */
 };
 typedef struct windows_instance *windows_instance_t;
 
