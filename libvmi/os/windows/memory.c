@@ -187,6 +187,66 @@ error_exit:
     return ret;
 }
 
+/*
+ * Resolves a PTE that points to a prototype PTE: translates the pointer, reads the prototype PTE
+ * and decodes that in the PTE's place.
+ */
+static status_t
+windows_prototype_pte_to_paddr(
+    vmi_instance_t vmi,
+    page_info_t *info,
+    addr_t pte_value)
+{
+    windows_instance_t windows = vmi->os_data;
+
+    addr_t vaddr_proto = (pte_value & windows->pte_info.proto_protoaddr_mask) >> windows->pte_info.proto_protoaddr_start_bit;
+
+    if (vaddr_proto == windows->pte_info.proto_vad_pte) {
+        dbprint(VMI_DEBUG_PTERESOLVE, "--PTEResolve: Prototype PTE (VAD), vaddr_proto = 0x%.16"PRIx64"\n", vaddr_proto);
+        // TODO: implement VAD PTE resolving
+        return VMI_FAILURE;
+    }
+
+    dbprint(VMI_DEBUG_PTERESOLVE, "--PTEResolve: Prototype PTE vaddr = 0x%.16"PRIx64"\n", vaddr_proto);
+
+    if (windows->pte_info.swizzle_mask && !(pte_value & windows->pte_info.swizzle_mask)) {
+        vaddr_proto &= windows->pte_info.proto_invalid_mask;
+        dbprint(VMI_DEBUG_PTERESOLVE, "--PTEResolve: Prototype PTE vaddr (unswizzled) = 0x%.16"PRIx64"\n", vaddr_proto);
+    }
+
+    page_info_t p_info = {0};
+
+    /* Prototype PTEs live in paged pool. The caller's page table may be the user-mode one of a
+     * process under KVA shadowing, which has no kernel mappings: use the kernel's. */
+    addr_t pt_proto = vmi->kpgd ? vmi->kpgd : info->pt;
+
+    if (VMI_FAILURE == vmi->arch_interface.lookup[info->pm](vmi, info->npt, info->npm, pt_proto, vaddr_proto, &p_info)) {
+        dbprint(VMI_DEBUG_PTERESOLVE, "--PTEResolve: failed to translate Prototype PTE pointer, vaddr_proto = 0x%.16"PRIx64"\n", vaddr_proto);
+        return VMI_FAILURE;
+    }
+
+    dbprint(VMI_DEBUG_PTERESOLVE, "--PTEResolve: Prototype PTE paddr = 0x%.16"PRIx64"\n", p_info.paddr);
+
+    addr_t value_proto;
+    if (VMI_FAILURE == vmi_read_64_pa(vmi, p_info.paddr, &value_proto)) {
+        dbprint(VMI_DEBUG_PTERESOLVE, "--PTEResolve: failed to read Prototype PTE value paddr = 0x%.16"PRIx64"\n", p_info.paddr);
+        return VMI_FAILURE;
+    }
+
+    dbprint(VMI_DEBUG_PTERESOLVE, "--PTEResolve: Prototype PTE value = 0x%.16"PRIx64"\n", value_proto);
+
+    /* The value just read is the prototype PTE itself: remember the PTE that pointed to it, so that
+     * a prototype bit in it means "subsection" (file-backed) and not another pointer to follow. */
+    vmi->arch_interface.set_pte_values[info->pm](info, value_proto, pte_value);
+    if (VMI_FAILURE == windows_pte_to_paddr(vmi, info)) {
+        dbprint(VMI_DEBUG_PTERESOLVE, "--PTEResolve: failed to translate Prototype PTE value = 0x%.16"PRIx64"\n", value_proto);
+        return VMI_FAILURE;
+    }
+
+    dbprint(VMI_DEBUG_PTERESOLVE, "--PTEResolve: Prototype PTE final paddr = 0x%.16"PRIx64"\n", info->paddr);
+    return VMI_SUCCESS;
+}
+
 status_t windows_pte_to_paddr(
     vmi_instance_t vmi,
     page_info_t *info)
@@ -241,55 +301,8 @@ status_t windows_pte_to_paddr(
         return VMI_FAILURE;
     }
 
-    if (PROTOTYPE(pte_value)) {
-
-        addr_t vaddr_proto = (pte_value & windows->pte_info.proto_protoaddr_mask) >> windows->pte_info.proto_protoaddr_start_bit;
-
-        if (vaddr_proto == windows->pte_info.proto_vad_pte) {
-            dbprint(VMI_DEBUG_PTERESOLVE, "--PTEResolve: Prototype PTE (VAD), vaddr_proto = 0x%.16"PRIx64"\n", vaddr_proto);
-            // TODO: implement VAD PTE resolving
-            return VMI_FAILURE;
-        }
-
-        dbprint(VMI_DEBUG_PTERESOLVE, "--PTEResolve: Prototype PTE vaddr = 0x%.16"PRIx64"\n", vaddr_proto);
-
-        if (windows->pte_info.swizzle_mask && !(pte_value & windows->pte_info.swizzle_mask)) {
-            vaddr_proto &= windows->pte_info.proto_invalid_mask;
-            dbprint(VMI_DEBUG_PTERESOLVE, "--PTEResolve: Prototype PTE vaddr (unswizzled) = 0x%.16"PRIx64"\n", vaddr_proto);
-        }
-
-        page_info_t p_info = {0};
-
-        /* Prototype PTEs live in paged pool. The caller's page table may be the user-mode one of a
-         * process under KVA shadowing, which has no kernel mappings: use the kernel's. */
-        addr_t pt_proto = vmi->kpgd ? vmi->kpgd : info->pt;
-
-        if (VMI_FAILURE == vmi->arch_interface.lookup[info->pm](vmi, info->npt, info->npm, pt_proto, vaddr_proto, &p_info)) {
-            dbprint(VMI_DEBUG_PTERESOLVE, "--PTEResolve: failed to translate Prototype PTE pointer, vaddr_proto = 0x%.16"PRIx64"\n", vaddr_proto);
-            return VMI_FAILURE;
-        }
-
-        dbprint(VMI_DEBUG_PTERESOLVE, "--PTEResolve: Prototype PTE paddr = 0x%.16"PRIx64"\n", p_info.paddr);
-
-        addr_t value_proto;
-        if (VMI_FAILURE == vmi_read_64_pa(vmi, p_info.paddr, &value_proto)) {
-            dbprint(VMI_DEBUG_PTERESOLVE, "--PTEResolve: failed to read Prototype PTE value paddr = 0x%.16"PRIx64"\n", p_info.paddr);
-            return VMI_FAILURE;
-        }
-
-        dbprint(VMI_DEBUG_PTERESOLVE, "--PTEResolve: Prototype PTE value = 0x%.16"PRIx64"\n", value_proto);
-
-        /* The value just read is the prototype PTE itself: remember the PTE that pointed to it, so that
-         * a prototype bit in it means "subsection" (file-backed) and not another pointer to follow. */
-        vmi->arch_interface.set_pte_values[info->pm](info, value_proto, pte_value);
-        if (VMI_FAILURE == windows_pte_to_paddr(vmi, info)) {
-            dbprint(VMI_DEBUG_PTERESOLVE, "--PTEResolve: failed to translate Prototype PTE value = 0x%.16"PRIx64"\n", value_proto);
-            return VMI_FAILURE;
-        }
-
-        dbprint(VMI_DEBUG_PTERESOLVE, "--PTEResolve: Prototype PTE final paddr = 0x%.16"PRIx64"\n", info->paddr);
-        return VMI_SUCCESS;
-    }
+    if (PROTOTYPE(pte_value))
+        return windows_prototype_pte_to_paddr(vmi, info, pte_value);
 
     if (pte_value & windows->pte_info.soft_pagehigh_mask)  {
         dbprint(VMI_DEBUG_PTERESOLVE, "--PTEResolve: Pagefile PTE\n");
