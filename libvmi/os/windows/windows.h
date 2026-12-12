@@ -46,6 +46,33 @@ struct windows_pte_info {
     uint64_t trans_invalid_mask;
 };
 
+/* Where to find, in the VAD tree of a process, the prototype PTEs of a mapped view */
+struct windows_vad_info {
+
+    bool supported; /**< the fields below are known */
+
+    bool root_is_node; /**< the root is a node embedded in _EPROCESS (Windows 7), not a pointer to one */
+
+    addr_t eprocess_vadroot;
+
+    addr_t left;
+    addr_t right;
+
+    addr_t starting_vpn;
+    addr_t ending_vpn;
+    size_t vpn_size;
+    addr_t starting_vpn_high; /**< 0 if there is none */
+    addr_t ending_vpn_high;
+
+    addr_t flags;
+    uint64_t flags_private_memory_mask;
+
+    addr_t first_prototype_pte;
+    addr_t last_contiguous_pte;
+
+    bool in_lookup; /**< a VAD lookup is in progress (its own reads must not start another) */
+};
+
 struct windows_instance {
 
     addr_t ntoskrnl; /**< base phys address for ntoskrnl image */
@@ -83,6 +110,8 @@ struct windows_instance {
     uint16_t minor; /**< Windows minor number */
 
     struct windows_pte_info pte_info; /**< some PTE offsets and bitwise masks */
+
+    struct windows_vad_info vad_info; /**< VAD offsets, for prototype PTEs given by the VAD */
 
     addr_t user_pdbase_offset; /**< _KPROCESS.UserDirectoryTableBase (KVA shadowing), 0 if not known */
 };
