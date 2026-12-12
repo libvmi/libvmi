@@ -893,6 +893,17 @@ vmi_register_event(
     }
 #endif
 
+    /*
+     * A clear requested from a callback is only done once the queued events have been processed.
+     * Until then the event is still registered: registering it again would fail, and the pending
+     * clear would then switch it off. Drop the pending clear instead, so the event stays registered
+     * (its free routine is not called, as the event was not cleared).
+     */
+    if ( vmi->clear_events && g_hash_table_remove(vmi->clear_events, event) ) {
+        dbprint(VMI_DEBUG_EVENTS, "Event was queued for clearing, keeping it registered.\n");
+        return VMI_SUCCESS;
+    }
+
     switch (event->type) {
 
         case VMI_EVENT_REGISTER:
