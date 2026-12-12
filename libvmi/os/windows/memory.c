@@ -213,7 +213,8 @@ status_t windows_pte_to_paddr(
         return VMI_SUCCESS;
     }
 
-    if (TRANSITION(pte_value)) {
+    /* A transition PTE has the prototype bit clear. With it set, bit 11 belongs to another format. */
+    if (TRANSITION(pte_value) && !PROTOTYPE(pte_value)) {
         addr_t pfn = (pte_value & windows->pte_info.trans_pfn_mask) >> windows->pte_info.trans_pfn_start_bit;
         info->paddr = (pfn << vmi->page_shift) | (info->vaddr & (vmi->page_size - 1));
 
