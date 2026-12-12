@@ -337,6 +337,48 @@ find_eprocess(
     return eprocess_list_search(vmi, list_head, offset, len, value);
 }
 
+/* Finds the process that has the page table `pgd` as its kernel or user-mode page table,
+ * ignoring the bits of the value that are not part of the table's address. */
+static addr_t
+find_eprocess_pgd_masked(
+    vmi_instance_t vmi,
+    addr_t offset_kernel,
+    addr_t offset_user,
+    addr_t pgd)
+{
+    const addr_t mask = VMI_BIT_MASK(12, 51);
+    addr_t list_head = 0;
+    addr_t tasks_offset = 0;
+    addr_t next_process = 0;
+    size_t count = 0;
+
+    if ( VMI_FAILURE == vmi_get_offset(vmi, "win_tasks", &tasks_offset) )
+        return 0;
+
+    if ( VMI_FAILURE == vmi_read_addr_ksym(vmi, "PsInitialSystemProcess", &list_head) )
+        return 0;
+
+    list_head += tasks_offset;
+    next_process = list_head;
+
+    do {
+        addr_t value = 0;
+
+        if ( VMI_SUCCESS == vmi_read_addr_va(vmi, next_process + offset_kernel - tasks_offset, 0, &value) &&
+                (value & mask) == (pgd & mask) )
+            return next_process;
+
+        if ( VMI_SUCCESS == vmi_read_addr_va(vmi, next_process + offset_user - tasks_offset, 0, &value) &&
+                (value & mask) == (pgd & mask) )
+            return next_process;
+
+        if ( VMI_FAILURE == vmi_read_addr_va(vmi, next_process, 0, &next_process) )
+            return 0;
+    } while ( next_process != list_head && ++count < 0x10000 );
+
+    return 0;
+}
+
 addr_t
 windows_find_eprocess_list_pid(
     vmi_instance_t vmi,
@@ -371,6 +413,22 @@ windows_find_eprocess_list_pgd(
     else
         len = sizeof(addr_t);
 
-    return find_eprocess(vmi, pdbase_offset, len, &pgd);
+    addr_t eprocess = find_eprocess(vmi, pdbase_offset, len, &pgd);
+
+    /*
+     * With KVA shadowing a process has a second page table, used while it runs user code. The value
+     * in CR3 also carries the PCID in its low bits, so compare the page table addresses only.
+     */
+    if ( !eprocess && VMI_PM_IA32E == vmi->page_mode ) {
+        windows_instance_t windows = vmi->os_data;
+
+        if ( !windows->user_pdbase_offset &&
+                VMI_FAILURE == json_profile_lookup(vmi, "_KPROCESS", "UserDirectoryTableBase", &windows->user_pdbase_offset) )
+            return 0;
+
+        eprocess = find_eprocess_pgd_masked(vmi, pdbase_offset, windows->user_pdbase_offset, pgd);
+    }
+
+    return eprocess;
 }
 
