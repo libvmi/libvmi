@@ -121,6 +121,8 @@ struct vmi_instance {
         bool valid;             /**< true if ctx is valid */
 
         access_context_t ctx;   /**< access context for the last translation */
+
+        pagetable_lookup_fault_reason_t reason; /**< why the translation in progress fails */
     } last_pagetable_lookup_fault;
 
     arch_interface_t arch_interface; /**< pagetable translation functions */

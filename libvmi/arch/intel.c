@@ -261,6 +261,7 @@ status_t v2p_nopae (vmi_instance_t vmi,
     dbprint(VMI_DEBUG_PTLOOKUP, "--PTLookup: pgd = 0x%.8"PRIx64"\n", info->x86_legacy.pgd_value);
 
     if (!ENTRY_PRESENT(vmi->x86.transition_pages, info->x86_legacy.pgd_value)) {
+        vmi->last_pagetable_lookup_fault.reason = VMI_PTLOOKUP_FAULT_NOT_PRESENT;
         status = VMI_FAILURE;
         goto done;
     }
@@ -288,6 +289,7 @@ status_t v2p_nopae (vmi_instance_t vmi,
     }
 
     if (!ENTRY_PRESENT(vmi->x86.transition_pages, info->x86_legacy.pte_value)) {
+        vmi->last_pagetable_lookup_fault.reason = VMI_PTLOOKUP_FAULT_NOT_PRESENT;
         status = VMI_FAILURE;
         goto done;
     }
@@ -336,6 +338,7 @@ status_t v2p_pae (vmi_instance_t vmi,
     dbprint(VMI_DEBUG_PTLOOKUP, "--PTLookup: pdpe = 0x%"PRIx64"\n", info->x86_pae.pdpe_value);
 
     if (!ENTRY_PRESENT(vmi->x86.transition_pages, info->x86_pae.pdpe_value)) {
+        vmi->last_pagetable_lookup_fault.reason = VMI_PTLOOKUP_FAULT_NOT_PRESENT;
         goto done;
     }
 
@@ -345,6 +348,7 @@ status_t v2p_pae (vmi_instance_t vmi,
     }
 
     if (!ENTRY_PRESENT(vmi->x86.transition_pages, info->x86_pae.pgd_value)) {
+        vmi->last_pagetable_lookup_fault.reason = VMI_PTLOOKUP_FAULT_NOT_PRESENT;
         status = VMI_FAILURE;
         goto done;
     }
@@ -370,6 +374,7 @@ status_t v2p_pae (vmi_instance_t vmi,
     }
 
     if (!ENTRY_PRESENT(vmi->x86.transition_pages, info->x86_pae.pte_value)) {
+        vmi->last_pagetable_lookup_fault.reason = VMI_PTLOOKUP_FAULT_NOT_PRESENT;
         status = VMI_FAILURE;
         goto done;
     }

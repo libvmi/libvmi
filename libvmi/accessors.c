@@ -282,6 +282,21 @@ vmi_get_last_pagetable_lookup_fault(
     return NULL;
 }
 
+pagetable_lookup_fault_reason_t
+vmi_get_last_pagetable_lookup_fault_reason(
+    vmi_instance_t vmi)
+{
+#ifdef ENABLE_SAFETY_CHECKS
+    if (!vmi)
+        return VMI_PTLOOKUP_FAULT_UNKNOWN;
+#endif
+
+    if (vmi->last_pagetable_lookup_fault.valid)
+        return vmi->last_pagetable_lookup_fault.reason;
+
+    return VMI_PTLOOKUP_FAULT_UNKNOWN;
+}
+
 uint64_t
 vmi_get_memsize(
     vmi_instance_t vmi)
@@ -863,6 +878,8 @@ status_t vmi_nested_pagetable_lookup (
 
     page_info_t info = {0};
 
+    vmi->last_pagetable_lookup_fault.reason = VMI_PTLOOKUP_FAULT_UNKNOWN;
+
     if (VMI_FAILURE == vmi->arch_interface.lookup[pm](vmi, npt, npm, pt, vaddr, &info)) {
         vmi->last_pagetable_lookup_fault.ctx.pm = pm;
         vmi->last_pagetable_lookup_fault.ctx.npm = npm;
@@ -933,6 +950,8 @@ status_t vmi_pagetable_lookup_cache(
         }
     }
 
+    vmi->last_pagetable_lookup_fault.reason = VMI_PTLOOKUP_FAULT_UNKNOWN;
+
     if (vmi->arch_interface.lookup[vmi->page_mode]) {
         ret = vmi->arch_interface.lookup[vmi->page_mode](vmi, 0, 0, pt, vaddr, &info);
     } else {
@@ -980,6 +999,8 @@ status_t vmi_pagetable_lookup_extended(
     info->vaddr = vaddr;
     info->pt = pt;
     info->pm = vmi->page_mode;
+
+    vmi->last_pagetable_lookup_fault.reason = VMI_PTLOOKUP_FAULT_UNKNOWN;
 
     if (vmi->arch_interface.lookup[vmi->page_mode]) {
         ret = vmi->arch_interface.lookup[vmi->page_mode](vmi, 0, 0, pt, vaddr, info);

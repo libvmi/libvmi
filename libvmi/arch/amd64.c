@@ -187,6 +187,7 @@ status_t v2p_ia32e (vmi_instance_t vmi,
         goto done;
 
     if (!ENTRY_PRESENT(vmi->x86.transition_pages, info->x86_ia32e.pml4e_value)) {
+        vmi->last_pagetable_lookup_fault.reason = VMI_PTLOOKUP_FAULT_NOT_PRESENT;
         status = VMI_FAILURE;
         goto done;
     }
@@ -196,6 +197,7 @@ status_t v2p_ia32e (vmi_instance_t vmi,
         goto done;
 
     if (!ENTRY_PRESENT(vmi->x86.transition_pages, info->x86_ia32e.pdpte_value)) {
+        vmi->last_pagetable_lookup_fault.reason = VMI_PTLOOKUP_FAULT_NOT_PRESENT;
         status = VMI_FAILURE;
         goto done;
     }
@@ -213,6 +215,7 @@ status_t v2p_ia32e (vmi_instance_t vmi,
         goto done;
 
     if (!ENTRY_PRESENT(vmi->x86.transition_pages, info->x86_ia32e.pgd_value)) {
+        vmi->last_pagetable_lookup_fault.reason = VMI_PTLOOKUP_FAULT_NOT_PRESENT;
         status = VMI_FAILURE;
         goto done;
     }
@@ -237,6 +240,7 @@ status_t v2p_ia32e (vmi_instance_t vmi,
     }
 
     if (!ENTRY_PRESENT(vmi->x86.transition_pages, info->x86_ia32e.pte_value)) {
+        vmi->last_pagetable_lookup_fault.reason = VMI_PTLOOKUP_FAULT_NOT_PRESENT;
         status = VMI_FAILURE;
         goto done;
     }

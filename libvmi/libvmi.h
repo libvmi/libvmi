@@ -669,6 +669,24 @@ typedef uint64_t addr_t;
 typedef int32_t vmi_pid_t;
 
 /**
+ * Why a page table lookup failed, see vmi_get_last_pagetable_lookup_fault_reason().
+ */
+typedef enum pagetable_lookup_fault_reason {
+
+    VMI_PTLOOKUP_FAULT_UNKNOWN,       /**< no reason was recorded */
+
+    VMI_PTLOOKUP_FAULT_NOT_PRESENT,   /**< an entry of the paging structures is not present (or is zero) and nothing says where the page is */
+
+    VMI_PTLOOKUP_FAULT_IN_FILE,       /**< Windows: the page is not in memory, its content is in the mapped file */
+
+    VMI_PTLOOKUP_FAULT_IN_PAGEFILE,   /**< Windows: the page is not in memory, its content is in the pagefile */
+
+    VMI_PTLOOKUP_FAULT_DEMAND_ZERO,   /**< Windows: the PTE names no page and no content (e.g. a page not touched yet) */
+
+    VMI_PTLOOKUP_FAULT_PROTOTYPE_PTE  /**< Windows: the prototype PTE of the page could not be found or read */
+} pagetable_lookup_fault_reason_t;
+
+/**
  * Struct for holding page lookup information
  */
 typedef struct page_info {
@@ -2409,6 +2427,17 @@ status_t vmi_get_xsave_info(
  */
 const access_context_t *
 vmi_get_last_pagetable_lookup_fault(
+    vmi_instance_t vmi) NOEXCEPT;
+
+/**
+ * Gets the reason of the last page table lookup fault that occurred. As that fault, it describes
+ * the most recent lookup only, including the ones LibVMI does on its own for a read or a write.
+ *
+ * @param[in] vmi LibVMI instance
+ * @return The reason, VMI_PTLOOKUP_FAULT_UNKNOWN if there is none or the last lookup succeeded
+ */
+pagetable_lookup_fault_reason_t
+vmi_get_last_pagetable_lookup_fault_reason(
     vmi_instance_t vmi) NOEXCEPT;
 
 /**

@@ -343,8 +343,10 @@ windows_prototype_pte_to_paddr(
     if (vaddr_proto == windows->pte_info.proto_vad_pte) {
         dbprint(VMI_DEBUG_PTERESOLVE, "--PTEResolve: Prototype PTE (VAD), vaddr_proto = 0x%.16"PRIx64"\n", vaddr_proto);
         /* The PTE holds no pointer: the prototype PTE is the one the VAD gives for this page. */
-        if (VMI_FAILURE == windows_vad_prototype_pte(vmi, info, &vaddr_proto))
+        if (VMI_FAILURE == windows_vad_prototype_pte(vmi, info, &vaddr_proto)) {
+            vmi->last_pagetable_lookup_fault.reason = VMI_PTLOOKUP_FAULT_PROTOTYPE_PTE;
             return VMI_FAILURE;
+        }
     } else if (windows->pte_info.swizzle_mask && !(pte_value & windows->pte_info.swizzle_mask)) {
         vaddr_proto &= windows->pte_info.proto_invalid_mask;
         dbprint(VMI_DEBUG_PTERESOLVE, "--PTEResolve: Prototype PTE vaddr (unswizzled) = 0x%.16"PRIx64"\n", vaddr_proto);
@@ -360,6 +362,7 @@ windows_prototype_pte_to_paddr(
 
     if (VMI_FAILURE == vmi->arch_interface.lookup[info->pm](vmi, info->npt, info->npm, pt_proto, vaddr_proto, &p_info)) {
         dbprint(VMI_DEBUG_PTERESOLVE, "--PTEResolve: failed to translate Prototype PTE pointer, vaddr_proto = 0x%.16"PRIx64"\n", vaddr_proto);
+        vmi->last_pagetable_lookup_fault.reason = VMI_PTLOOKUP_FAULT_PROTOTYPE_PTE;
         return VMI_FAILURE;
     }
 
@@ -368,6 +371,7 @@ windows_prototype_pte_to_paddr(
     addr_t value_proto;
     if (VMI_FAILURE == vmi_read_64_pa(vmi, p_info.paddr, &value_proto)) {
         dbprint(VMI_DEBUG_PTERESOLVE, "--PTEResolve: failed to read Prototype PTE value paddr = 0x%.16"PRIx64"\n", p_info.paddr);
+        vmi->last_pagetable_lookup_fault.reason = VMI_PTLOOKUP_FAULT_PROTOTYPE_PTE;
         return VMI_FAILURE;
     }
 
@@ -400,6 +404,7 @@ status_t windows_pte_to_paddr(
 
     if (pte_value == 0) {
         dbprint(VMI_DEBUG_PTERESOLVE, "--PTEResolve: Zero PTE\n");
+        vmi->last_pagetable_lookup_fault.reason = VMI_PTLOOKUP_FAULT_NOT_PRESENT;
         return VMI_FAILURE;
     }
 
@@ -431,11 +436,19 @@ status_t windows_pte_to_paddr(
         if (PROTOTYPE(pte_value)) {
             dbprint(VMI_DEBUG_PTERESOLVE, "--PTEResolve: Subsection PTE\n");
             // content in file
+            vmi->last_pagetable_lookup_fault.reason = VMI_PTLOOKUP_FAULT_IN_FILE;
+            return VMI_FAILURE;
+        }
+
+        if (!(pte_value & windows->pte_info.soft_pagehigh_mask)) {
+            dbprint(VMI_DEBUG_PTERESOLVE, "--PTEResolve: Demand zero PTE\n");
+            vmi->last_pagetable_lookup_fault.reason = VMI_PTLOOKUP_FAULT_DEMAND_ZERO;
             return VMI_FAILURE;
         }
 
         dbprint(VMI_DEBUG_PTERESOLVE, "--PTEResolve: Pagefile PTE\n");
         // content in pagefile
+        vmi->last_pagetable_lookup_fault.reason = VMI_PTLOOKUP_FAULT_IN_PAGEFILE;
         return VMI_FAILURE;
     }
 
@@ -445,10 +458,12 @@ status_t windows_pte_to_paddr(
     if (pte_value & windows->pte_info.soft_pagehigh_mask)  {
         dbprint(VMI_DEBUG_PTERESOLVE, "--PTEResolve: Pagefile PTE\n");
         // content in pagefile
+        vmi->last_pagetable_lookup_fault.reason = VMI_PTLOOKUP_FAULT_IN_PAGEFILE;
         return VMI_FAILURE;
     }
 
     dbprint(VMI_DEBUG_PTERESOLVE, "--PTEResolve: Hardware PTE (VAD)");
     // TODO: implement VAD PTE resolving
+    vmi->last_pagetable_lookup_fault.reason = VMI_PTLOOKUP_FAULT_DEMAND_ZERO;
     return VMI_FAILURE;
 }
