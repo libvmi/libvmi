@@ -138,7 +138,7 @@ get_aon_index_linear(
             char *rva = vmi_read_str(vmi, &_ctx);
 
             if (NULL != rva) {
-                if (strncmp(rva, symbol, strlen(rva)) == 0) {
+                if (strcmp(rva, symbol) == 0) {
                     free(rva);
                     return (int) i;
                 }
