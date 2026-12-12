@@ -258,7 +258,6 @@ status_t windows_pte_to_paddr(
         }
 
         page_info_t p_info = {0};
-        vmi->arch_interface.set_pte_values[info->pm](&p_info, 0, pte_value);
 
         if (VMI_FAILURE == vmi->arch_interface.lookup[info->pm](vmi, info->npt, info->npm, info->pt, vaddr_proto, &p_info)) {
             dbprint(VMI_DEBUG_PTERESOLVE, "--PTEResolve: failed to translate Prototype PTE pointer, vaddr_proto = 0x%.16"PRIx64"\n", vaddr_proto);
@@ -275,7 +274,9 @@ status_t windows_pte_to_paddr(
 
         dbprint(VMI_DEBUG_PTERESOLVE, "--PTEResolve: Prototype PTE value = 0x%.16"PRIx64"\n", value_proto);
 
-        vmi->arch_interface.set_pte_values[info->pm](info, value_proto, 0);
+        /* The value just read is the prototype PTE itself: remember the PTE that pointed to it, so that
+         * a prototype bit in it means "subsection" (file-backed) and not another pointer to follow. */
+        vmi->arch_interface.set_pte_values[info->pm](info, value_proto, pte_value);
         if (VMI_FAILURE == windows_pte_to_paddr(vmi, info)) {
             dbprint(VMI_DEBUG_PTERESOLVE, "--PTEResolve: failed to translate Prototype PTE value = 0x%.16"PRIx64"\n", value_proto);
             return VMI_FAILURE;
