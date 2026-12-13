@@ -444,47 +444,37 @@ kvm_get_memory_native(
     int numwords = ceil(length / 4);
     char *buf = g_try_malloc0(numwords * 4);
     char *bufstr = exec_xp(kvm_get_instance(vmi), numwords, paddr);
-    char *paddrstr = g_try_malloc0(32);
 
-    if ( !buf || !bufstr || !paddrstr )
+    if ( !buf || !bufstr )
         goto error;
 
-    int rc = snprintf(paddrstr, 32, "%.16lx", paddr);
-    if (rc < 0 || rc >= 32) {
-        errprint("Failed to properly format physical address\n");
-        goto error;
+    char *ptr = bufstr;
+    int i = 0;
+
+    while (i < numwords) {
+        ptr = strstr(ptr, "0x");
+        if (!ptr)
+            break;
+
+        char *end;
+        uint32_t value = (uint32_t) strtoul(ptr, &end, 16);
+
+        memcpy(buf + i * 4, &value, 4);
+        ptr = end;
+        i++;
     }
 
-    char *ptr = strcasestr(bufstr, paddrstr);
-    int i = 0, j = 0;
-
-    while (i < numwords && NULL != ptr) {
-        ptr += strlen(paddrstr) + 2;
-
-        for (j = 0; j < 4; ++j) {
-            uint32_t value = strtol(ptr, (char **) NULL, 16);
-
-            memcpy(buf + i * 4, &value, 4);
-            ptr += 11;
-            i++;
-        }
-
-        rc = snprintf(paddrstr, 32, "%.16lx", paddr + i * 4);
-        if (rc < 0 || rc >= 32) {
-            errprint("Failed to properly format physical address\n");
-            goto error;
-        }
-        ptr = strcasestr(ptr, paddrstr);
+    if (i != numwords) {
+        errprint("Failed to parse xp output\n");
+        goto error;
     }
 
     g_free(bufstr);
-    g_free(paddrstr);
     return buf;
 
 error:
     g_free(buf);
     g_free(bufstr);
-    g_free(paddrstr);
     return NULL;
 }
 
