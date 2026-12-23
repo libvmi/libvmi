@@ -165,13 +165,14 @@ AM_LDFLAGS = $(LDFLAGS)
 
 lib_LTLIBRARIES= libvmi/libvmi.la
 libvmi_libvmi_la_SOURCES= $(h_public) $(h_private) $(drivers) $(os) $(c_sources)
-libvmi_libvmi_la_CFLAGS= -fvisibility=hidden $(GLIB_CFLAGS) $(JSONC_CFLAGS) $(ZLIB_CFLAGS)
+common_libvmi_cflags= $(GLIB_CFLAGS) $(JSONC_CFLAGS) $(ZLIB_CFLAGS)
+libvmi_libvmi_la_CFLAGS= -fvisibility=hidden $(common_libvmi_cflags)
 libvmi_libvmi_la_LDFLAGS= $(GLIB_LIBS) $(JSONC_LIBS) $(ZLIB_LIBS) -no-undefined
 
 libvmi_libvmi_la_LDFLAGS+= -version-info $(VERSION)
 
 if WITH_KVM
-    libvmi_libvmi_la_CFLAGS += $(LIBKVMI_CFLAGS)
+    common_libvmi_cflags += $(LIBKVMI_CFLAGS)
 endif
 
 if ENABLE_CONFIGFILE
@@ -191,17 +192,17 @@ if ENABLE_CONFIGFILE
 endif
 
 if HARDENING
-    libvmi_libvmi_la_CFLAGS  += $(HARDEN_CFLAGS)
+    common_libvmi_cflags     += $(HARDEN_CFLAGS)
     libvmi_libvmi_la_LDFLAGS += $(HARDEN_LDFLAGS)
 endif
 
 if DEBUG
-    libvmi_libvmi_la_CFLAGS+= -Wall -Wextra
-    libvmi_libvmi_la_CFLAGS+= -Werror
-    libvmi_libvmi_la_CFLAGS+= -Wno-missing-field-initializers
-    libvmi_libvmi_la_CFLAGS+= -Wno-missing-braces
-    libvmi_libvmi_la_CFLAGS+= -Wno-unused-result
-    libvmi_libvmi_la_CFLAGS+= -Wno-ignored-attributes
+    common_libvmi_cflags+= -Wall -Wextra
+    common_libvmi_cflags+= -Werror
+    common_libvmi_cflags+= -Wno-missing-field-initializers
+    common_libvmi_cflags+= -Wno-missing-braces
+    common_libvmi_cflags+= -Wno-unused-result
+    common_libvmi_cflags+= -Wno-ignored-attributes
 endif
 
 #############################################################
@@ -295,9 +296,34 @@ endif
 #############################################################
 
 if MAKE_TESTS
-    TESTS = tests/check_libvmi
+    TESTS = tests/check_libvmi_unit tests/check_libvmi
 
-    check_PROGRAMS = tests/check_libvmi
+    check_PROGRAMS = tests/check_libvmi_unit tests/check_libvmi
+
+    check_LTLIBRARIES = tests/libvmi_unit.la
+    tests_libvmi_unit_la_SOURCES = $(libvmi_libvmi_la_SOURCES)
+    tests_libvmi_unit_la_CFLAGS = $(common_libvmi_cflags)
+    tests_libvmi_unit_la_LIBADD = $(libvmi_libvmi_la_LIBADD)
+    tests_libvmi_unit_la_LDFLAGS = $(GLIB_LIBS) $(JSONC_LIBS) $(ZLIB_LIBS)
+
+    tests_check_libvmi_unit_SOURCES = \
+        tests/check_unit_runner.c \
+        tests/check_tests.h \
+        tests/test_print.c \
+        tests/test_util.c \
+        tests/test_write.c \
+        tests/test_helpers.h \
+        tests/test_helpers.c \
+        tests/test_events.c \
+        tests/test_json_profiles.c \
+        tests/test_arch_pagetables.c \
+        tests/test_linux_offline.c \
+        tests/test_windows_offline.c \
+        tests/test_xen_events_unit.c \
+        tests/test_core_extra.c
+
+    tests_check_libvmi_unit_CFLAGS = $(CHECK_CFLAGS) $(GLIB_CFLAGS) $(JSONC_CFLAGS)
+    tests_check_libvmi_unit_LDADD = $(CHECK_LIBS) $(GLIB_LIBS) $(JSONC_LIBS) tests/libvmi_unit.la
 
     tests_check_libvmi_SOURCES = \
         tests/check_runner.c \
@@ -311,8 +337,9 @@ if MAKE_TESTS
         tests/test_write.c \
         tests/test_peparse.c \
         tests/test_cache.c \
-        tests/test_getvapages.c
+        tests/test_getvapages.c \
+        tests/test_helpers.c
 
     tests_check_libvmi_CFLAGS = $(CHECK_CFLAGS) $(GLIB_CFLAGS)
-    tests_check_libvmi_LDADD = $(CHECK_LIBS) $(GLIB_LIBS) libvmi/libvmi.la
+    tests_check_libvmi_LDADD = $(CHECK_LIBS) $(GLIB_LIBS) $(JSONC_LIBS) tests/libvmi_unit.la
 endif
