@@ -199,6 +199,7 @@ file_destroy(
         fi->fhandle = 0;
         fi->fd = 0;
     }
+    free(fi->filename);
     free(fi);
 }
 

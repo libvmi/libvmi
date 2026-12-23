@@ -123,7 +123,7 @@ vmi_write(
             break;
         default:
             errprint("%s error: translation mechanism is not defined.\n", __FUNCTION__);
-            return 0;
+            goto done;
     }
 
     while (count > 0) {

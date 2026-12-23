@@ -593,19 +593,19 @@ struct vmi_event {
  * Enables the correct bit for the given vcpu number x
  */
 #define SET_VCPU_SINGLESTEP(ss_event, x) \
-        do { (ss_event).vcpus |= (1 << x); } while (0)
+        do { (ss_event).vcpus |= (1U << x); } while (0)
 
 /**
  * Disables the correct bit for a given vcpu number x
  */
 #define UNSET_VCPU_SINGLESTEP(ss_event, x) \
-        do { (ss_event).vcpus &= ~(1 << x); } while (0)
+        do { (ss_event).vcpus &= ~(1U << x); } while (0)
 
 /**
  * Check to see if a vcpu number has single step enabled
  */
 #define CHECK_VCPU_SINGLESTEP(ss_event, x) \
-        (((ss_event).vcpus) & (1 << x))
+        (((ss_event).vcpus) & (1U << x))
 
 /**
  * Convenience macro to setup a singlestep event
