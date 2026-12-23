@@ -1811,7 +1811,7 @@ init_from_kdbg(
 
         dbprint(VMI_DEBUG_MISC, "**KernBase VA=0x%"PRIx64"\n", windows->ntoskrnl_va);
 
-        windows->kdbg_va = windows->ntoskrnl_va - windows->kdbg_offset;
+        windows->kdbg_va = windows->ntoskrnl_va + windows->kdbg_offset;
         dbprint(VMI_DEBUG_MISC, "**set KdDebuggerDataBlock address=0x%"PRIx64"\n",
                 windows->kdbg_va);
     } else {

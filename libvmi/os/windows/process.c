@@ -49,7 +49,7 @@ windows_get_eprocess_name(
     if ( !name )
         return NULL;
 
-    if ( VMI_FAILURE == vmi_read_pa(vmi, name_paddr, name_length, name, NULL)) {
+    if ( VMI_SUCCESS == vmi_read_pa(vmi, name_paddr, name_length, name, NULL)) {
         return name;
     } else {
         free(name);

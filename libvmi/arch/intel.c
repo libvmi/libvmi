@@ -244,7 +244,8 @@ status_t v2p_nopae (vmi_instance_t vmi,
     status_t status;
     ACCESS_CONTEXT(ctx,
                    .npt = npt,
-                   .npm = npm);
+                   .npm = npm,
+                   .pt = pt);
 
     info->npt = npt;
     info->npm = npm;
