@@ -102,12 +102,10 @@ START_TEST (test_libvmi_invalid_pid)
 {
     vmi_instance_t vmi = NULL;
     status_t rc = VMI_FAILURE;
-    access_context_t ctx = {
-        .translate_mechanism = VMI_TM_PROCESS_PID,
-        .addr = 0x8000000,
-        .pid = 0xfeedbeef,
-        .ksym = NULL,
-    };
+    ACCESS_CONTEXT(ctx,
+                   .translate_mechanism = VMI_TM_PROCESS_PID,
+                   .addr = 0x8000000,
+                   .pid = 0xfeedbeef);
     uint8_t buffer[8];
 
     vmi_init_complete(&vmi, (void*)get_testvm(), VMI_INIT_DOMAINNAME, NULL,
