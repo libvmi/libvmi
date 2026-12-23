@@ -116,6 +116,7 @@ static GSList * find_page_directories (vmi_instance_t vmi)
 
 exit:
     dbprint(VMI_DEBUG_MISC, "**found %d potential page directories\n", count);
+    (void)count;
     return list;
 }
 
@@ -448,11 +449,10 @@ static status_t init_kaslr(vmi_instance_t vmi)
             }
         }
 
-        g_free(info);
         loop = loop->next;
     }
 
-    g_slist_free(pages);
+    g_slist_free_full(pages, g_free);
     return ret;
 }
 

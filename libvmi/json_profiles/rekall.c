@@ -25,6 +25,31 @@
 #include <json-c/json.h>
 
 // Perform recursive search for subsymbol under symbol
+static json_object *
+rekall_get_struct_members(json_object *json, const char *symbol)
+{
+    json_object *structs = NULL, *jstruct = NULL, *jstruct2 = NULL;
+
+    if (!json_object_object_get_ex(json, "$STRUCTS", &structs)) {
+        dbprint(VMI_DEBUG_MISC, "Rekall profile: no $STRUCTS section found\n");
+        return NULL;
+    }
+    if (!json_object_object_get_ex(structs, symbol, &jstruct)) {
+        dbprint(VMI_DEBUG_MISC, "Rekall profile: no %s found\n", symbol);
+        return NULL;
+    }
+    if (!json_object_is_type(jstruct, json_type_array)) {
+        dbprint(VMI_DEBUG_MISC, "Rekall profile: struct %s is not an array\n", symbol);
+        return NULL;
+    }
+    jstruct2 = json_object_array_get_idx(jstruct, 1);
+    if (!jstruct2) {
+        dbprint(VMI_DEBUG_MISC, "Rekall profile: struct %s has no second element\n", symbol);
+        return NULL;
+    }
+    return jstruct2;
+}
+
 static status_t
 rekall_find_offset(
     json_object *json,
@@ -33,23 +58,12 @@ rekall_find_offset(
     addr_t *rva)
 {
     status_t ret = VMI_FAILURE;
-    json_object *structs = NULL, *jstruct = NULL, *jstruct2 = NULL, *jmember = NULL, *jvalue = NULL;
+    json_object *jstruct2 = NULL, *jmember = NULL, *jvalue = NULL;
     struct json_object_iterator iter, iend;
 
-    if (!json_object_object_get_ex(json, "$STRUCTS", &structs)) {
-        dbprint(VMI_DEBUG_MISC, "Rekall profile: no $STRUCTS section found\n");
+    jstruct2 = rekall_get_struct_members(json, symbol);
+    if (!jstruct2)
         goto exit;
-    }
-    if (!json_object_object_get_ex(structs, symbol, &jstruct)) {
-        dbprint(VMI_DEBUG_MISC, "Rekall profile: no %s found\n", symbol);
-        goto exit;
-    }
-
-    jstruct2 = json_object_array_get_idx(jstruct, 1);
-    if (!jstruct2) {
-        dbprint(VMI_DEBUG_MISC, "Rekall profile: struct %s has no second element\n", symbol);
-        goto exit;
-    }
 
     // symbol.subsymbol is defined
     if (json_object_object_get_ex(jstruct2, subsymbol, &jmember)) {
@@ -218,6 +232,11 @@ rekall_profile_bitfield_offset_and_size(
     }
     if (!json_object_object_get_ex(structs, symbol, &jstruct)) {
         dbprint(VMI_DEBUG_MISC, "Rekall profile: no %s found\n", symbol);
+        goto exit;
+    }
+
+    if (!json_object_is_type(jstruct, json_type_array)) {
+        dbprint(VMI_DEBUG_MISC, "Rekall profile: struct %s is not an array\n", symbol);
         goto exit;
     }
 

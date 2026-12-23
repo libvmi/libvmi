@@ -3706,7 +3706,7 @@ status_t xen_init_events(
     xen->libxcw.xc_monitor_get_capabilities(xch, dom, &xe->monitor_capabilities);
 
 #ifdef HAVE_LIBXENSTORE
-    if ( !xe->process_event[XS_EVENT_REASON_DOMAIN_WATCH] )
+    if ( !xe->process_xs_event[XS_EVENT_REASON_DOMAIN_WATCH] )
         xe->process_xs_event[XS_EVENT_REASON_DOMAIN_WATCH] = &process_domain_watch;
     if ( !vmi->driver.set_domain_watch_event_ptr )
         vmi->driver.set_domain_watch_event_ptr = &xen_set_domain_watch_event;

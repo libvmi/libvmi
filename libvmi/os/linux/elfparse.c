@@ -148,6 +148,12 @@ static inline uint32_t gnu_hash(const uint8_t* name)
     return h;
 }
 
+static inline bool
+gnu_hash_table_invalid(const uint32_t *table)
+{
+    return !table[0] || !table[2];
+}
+
 static status_t gnu_hash_lookup(
     vmi_instance_t vmi,
     const access_context_t *ctx,
@@ -163,6 +169,9 @@ static status_t gnu_hash_lookup(
 
     _ctx.addr = hash_tab;
     if (VMI_FAILURE == vmi_read(vmi, &_ctx, sizeof(table), table, NULL))
+        return VMI_FAILURE;
+
+    if (gnu_hash_table_invalid(table))
         return VMI_FAILURE;
 
     uint64_t bloom[ELFPARSE_MAX_BLOOM];
