@@ -1,0 +1,68 @@
+name: unit-tests
+on:
+  pull_request:
+    branches: [ master ]
+jobs:
+  unit-tests:
+    strategy:
+      matrix:
+        os:
+          - 'ubuntu-22.04'
+          - 'ubuntu-24.04'
+          - 'ubuntu-latest'
+        compiler:
+          - 'gcc'
+          - 'clang'
+        builder:
+          - 'autotools'
+          - 'cmake'
+
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v3
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y autoconf-archive flex bison libglib2.0-dev libjson-c-dev libxen-dev libvirt-dev libfuse-dev check clang build-essential cmake
+          git clone --depth=2 https://github.com/libvmi/libkvmi
+          cd libkvmi
+          ./bootstrap
+          ./configure
+          make
+          sudo make install
+          cd ..
+
+      - name: Build and run offline unit tests (cmake)
+        env:
+          CC: ${{ matrix.compiler }}
+          ASAN_OPTIONS: detect_leaks=1:symbolize=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        if: matrix.builder == 'cmake'
+        run: |
+          mkdir -p build
+          cd build
+          cmake .. \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DENABLE_TESTING=ON \
+            -DENABLE_SAFETY_CHECKS=ON \
+            -DBUILD_EXAMPLES=ON \
+            -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=address,undefined" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+          cmake --build . -j$(nproc)
+          ctest --output-on-failure -R unit_libvmi
+
+      - name: Build and run offline unit tests (autotools)
+        env:
+          CC: ${{ matrix.compiler }}
+          CFLAGS: "-g -O0 -fsanitize=address,undefined -fno-omit-frame-pointer"
+          LDFLAGS: "-fsanitize=address,undefined"
+          ASAN_OPTIONS: detect_leaks=1:symbolize=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        if: matrix.builder == 'autotools'
+        run: |
+          autoreconf -vif
+          ./configure --enable-safety-checks
+          make -j$(nproc)
+          make check TESTS=tests/check_libvmi_unit
