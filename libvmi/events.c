@@ -143,7 +143,7 @@ void events_destroy(vmi_instance_t vmi)
     if (vmi->step_events) {
         GSList *loop = vmi->step_events;
         while (loop) {
-            g_slice_free(vmi_event_t, loop->data);
+            g_slice_free(step_and_reg_event_wrapper_t, loop->data);
             loop = loop->next;
         }
         g_slist_free(vmi->step_events);

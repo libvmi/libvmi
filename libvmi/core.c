@@ -208,6 +208,13 @@ read_config_file(vmi_instance_t vmi,
     }
 
     config_file = fopen(config_path, "r");
+    if (NULL == config_file) {
+        if ( error )
+            *error = VMI_INIT_ERROR_NO_CONFIG;
+
+        errprint("ERROR: config file not found: %s\n", config_path);
+        return VMI_FAILURE;
+    }
     return read_config_file_impl(vmi, config_file, config, error);
 }
 
@@ -609,6 +616,20 @@ static inline status_t driver_sanity_check(vmi_mode_t mode)
     return VMI_SUCCESS;
 }
 
+static inline status_t
+vmi_init_sanity_check(vmi_instance_t *vmi, vmi_mode_t mode)
+{
+    if ( !vmi )
+        return VMI_FAILURE;
+
+    if ( VMI_FAILURE == driver_sanity_check(mode) ) {
+        errprint("The selected LibVMI mode is not available!\n");
+        return VMI_FAILURE;
+    }
+
+    return VMI_SUCCESS;
+}
+
 status_t vmi_init(
     vmi_instance_t *vmi,
     vmi_mode_t mode,
@@ -617,10 +638,8 @@ status_t vmi_init(
     vmi_init_data_t *init_data,
     vmi_init_error_t *error)
 {
-    if ( VMI_FAILURE == driver_sanity_check(mode) ) {
-        errprint("The selected LibVMI mode is not available!\n");
+    if ( VMI_FAILURE == vmi_init_sanity_check(vmi, mode) )
         return VMI_FAILURE;
-    }
 
     status_t status = VMI_FAILURE;
 
@@ -1026,6 +1045,8 @@ vmi_destroy(
     memory_cache_destroy(vmi);
     if (vmi->image_type)
         free(vmi->image_type);
+    if (vmi->image_type_complete)
+        free(vmi->image_type_complete);
     g_free(vmi->memmap);
     g_free(vmi);
     return VMI_SUCCESS;

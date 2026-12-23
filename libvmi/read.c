@@ -133,7 +133,7 @@ vmi_mmap_guest(
     for (i = 0; i < num_pages; i++) {
         if (access_ptrs[i] != (void *)-1) {
             // add buffer base pointer to the relative offsets since now we know its value
-            access_ptrs[i] += (addr_t)base_ptr;
+            access_ptrs[i] = base_ptr + (uintptr_t)access_ptrs[i];
         } else {
             access_ptrs[i] = NULL;
         }
@@ -393,6 +393,11 @@ vmi_read_ksym(
     void *buf,
     size_t *bytes_read)
 {
+#ifdef ENABLE_SAFETY_CHECKS
+    if (!vmi)
+        return VMI_FAILURE;
+#endif
+
     ACCESS_CONTEXT(ctx,
                    .translate_mechanism = VMI_TM_KERNEL_SYMBOL,
                    .pm = vmi->page_mode,

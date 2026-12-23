@@ -38,6 +38,7 @@
 #endif
 
 extern void BeginToken (char *t);
+extern int GetNextChar (char *b, int maxBuffer);
 
 %}
 
