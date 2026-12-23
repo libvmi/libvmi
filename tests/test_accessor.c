@@ -34,9 +34,11 @@ START_TEST (test_vmi_get_name)
     vmi_instance_t vmi = NULL;
     char *name = NULL;
     int compare = 0;
-    vmi_init_complete(&vmi, (void*)get_testvm(), VMI_INIT_DOMAINNAME, NULL,
-                      VMI_CONFIG_GLOBAL_FILE_ENTRY, NULL, NULL);
+    status_t init_rc = vmi_init_complete(&vmi, (void*)get_testvm(), VMI_INIT_DOMAINNAME, NULL,
+                                         VMI_CONFIG_GLOBAL_FILE_ENTRY, NULL, NULL);
+    fail_unless(VMI_SUCCESS == init_rc && NULL != vmi, "vmi_init_complete failed");
     name = vmi_get_name(vmi);
+    fail_unless(NULL != name, "vmi_get_name returned NULL");
     compare = strcmp(name, get_testvm());
     fail_unless(compare == 0, "vmi_get_name failed");
     free(name);
@@ -50,8 +52,9 @@ START_TEST (test_vmi_get_memsize_max_phys_addr)
     uint64_t memsize = 0;
     addr_t max_physical_addr = 0;
 
-    vmi_init_complete(&vmi, (void*)get_testvm(), VMI_INIT_DOMAINNAME, NULL,
-                      VMI_CONFIG_GLOBAL_FILE_ENTRY, NULL, NULL);
+    status_t init_rc = vmi_init_complete(&vmi, (void*)get_testvm(), VMI_INIT_DOMAINNAME, NULL,
+                                         VMI_CONFIG_GLOBAL_FILE_ENTRY, NULL, NULL);
+    fail_unless(VMI_SUCCESS == init_rc && NULL != vmi, "vmi_init_complete failed");
 
     memsize = vmi_get_memsize(vmi);
     max_physical_addr = vmi_get_max_physical_address(vmi);
